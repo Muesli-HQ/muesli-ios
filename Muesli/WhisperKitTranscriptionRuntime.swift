@@ -50,24 +50,31 @@ actor WhisperKitTranscriptionRuntime {
         )
         // This marker certifies downloaded files, not device optimization.
         // Keep completed assets on failure so retrying does not redownload them.
-        let loadStart = ContinuousClock.now
+        // SuspendingClock stops while the app is suspended, so a load that straddles a backgrounding reports
+        // the time it spent running. WhisperKit's own timings are wall-clock and can include the suspension.
+        let loadStart = SuspendingClock.now
+        let wallStart = Date()
         let prepared = try await WhisperKit(configuration)
         try Task.checkCancellation()
         whisperKit = prepared
         loadedVariant = variant
-        Self.recordLoadTimings(variant: variant, kit: prepared, total: ContinuousClock.now - loadStart)
+        Self.recordLoadTimings(
+            variant: variant, kit: prepared,
+            total: SuspendingClock.now - loadStart, wall: Date().timeIntervalSince(wallStart)
+        )
         progress?(1, "Whisper model ready")
     }
 
     /// Specialization is the Neural Engine compile. It is slow when the system's cache for this model is cold
     /// (after a reboot, an OS update or a cache purge) and near zero when it is warm, so the diagnostics log
     /// shows which of the two a slow launch was.
-    private static func recordLoadTimings(variant: String, kit: WhisperKit, total: Duration) {
+    private static func recordLoadTimings(variant: String, kit: WhisperKit, total: Duration, wall: TimeInterval) {
         let timings = kit.currentTimings
         func seconds(_ value: Double) -> String { String(format: "%.2f", value) }
         KeyboardDiagnosticsLog.record("whisper.loaded", [
             "variant": variant,
             "total_s": seconds(Double(total.components.seconds) + Double(total.components.attoseconds) / 1e18),
+            "wall_s": seconds(wall),
             "encoder_load_s": seconds(timings.encoderLoadTime),
             "encoder_specialization_s": seconds(timings.encoderSpecializationTime),
             "decoder_load_s": seconds(timings.decoderLoadTime),

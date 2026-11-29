@@ -6035,13 +6035,24 @@ final class DictationCoordinator {
             prewarmModelIfNeeded(reason: "meeting_recording")
             refreshHistory()
             AppTelemetry.signal("meeting_recording_started")
-            Task {
-                await liveActivityController.start(
-                    session: session,
-                    requestID: nil,
+            if requiresLiveActivity {
+                // The Action Button intent returns this activity's identifier once
+                // startup finishes, so update it here. A detached start would race
+                // that return and could replace the activity iOS is validating.
+                await liveActivityController.update(
                     phase: "Recording",
-                    detail: "Meeting recording in progress"
+                    detail: "Meeting recording in progress",
+                    session: session
                 )
+            } else {
+                Task {
+                    await liveActivityController.start(
+                        session: session,
+                        requestID: nil,
+                        phase: "Recording",
+                        detail: "Meeting recording in progress"
+                    )
+                }
             }
         } catch is CancellationError {
             if requiresLiveActivity {

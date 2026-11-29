@@ -37,7 +37,7 @@ actor MuesliLiveActivityController {
             return false
         }
 
-        await endInactiveActivities()
+        await endInactiveActivities(keeping: session.id)
         guard !endedSessionIDs.contains(session.id) else { return false }
         activity = resolvedActivity(for: session)
         if activity != nil {
@@ -170,9 +170,16 @@ actor MuesliLiveActivityController {
         }
     }
 
-    func endInactiveActivities() async {
+    /// Clear leftovers from earlier sessions. The session being started keeps
+    /// its own activity: an Action Button intent may already have returned that
+    /// activity's identifier, and ending it makes iOS's policy check assert.
+    func endInactiveActivities(keeping sessionID: UUID? = nil) async {
         for visibleActivity in Activity<MuesliLiveActivityAttributes>.activities
-            where !isActiveSessionPhase(visibleActivity.content.state.phase) {
+            where LiveActivityCleanupPolicy.shouldEndBeforeStarting(
+                activitySessionID: visibleActivity.attributes.sessionID,
+                phase: visibleActivity.content.state.phase,
+                startingSessionID: sessionID
+            ) {
             await visibleActivity.end(
                 ActivityContent(
                     state: MuesliLiveActivityAttributes.ContentState(
@@ -280,15 +287,6 @@ actor MuesliLiveActivityController {
         return existingActivity(for: session)
     }
 
-    private func isActiveSessionPhase(_ phase: String) -> Bool {
-        switch phase.lowercased() {
-        case "ready", "listening", "recording", "notepad", "long voice note", "transcribing":
-            true
-        default:
-            false
-        }
-    }
-
     private func accent(for phase: String) -> String {
         switch phase.lowercased() {
         case "listening", "recording":
@@ -326,5 +324,21 @@ struct BoundedRecentSessionIDs {
         membership.remove(insertionOrder[evictionIndex])
         insertionOrder[evictionIndex] = sessionID
         evictionIndex = (evictionIndex + 1) % capacity
+    }
+}
+
+enum LiveActivityCleanupPolicy {
+    static func shouldEndBeforeStarting(activitySessionID: String, phase: String, startingSessionID: UUID?) -> Bool {
+        if let startingSessionID, activitySessionID == startingSessionID.uuidString { return false }
+        return !isActiveSessionPhase(phase)
+    }
+
+    static func isActiveSessionPhase(_ phase: String) -> Bool {
+        switch phase.lowercased() {
+        case "ready", "listening", "recording", "notepad", "long voice note", "transcribing":
+            true
+        default:
+            false
+        }
     }
 }

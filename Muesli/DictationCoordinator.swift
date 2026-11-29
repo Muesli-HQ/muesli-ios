@@ -4899,12 +4899,27 @@ final class DictationCoordinator {
             }
             transitionKeyboardSession(.handoffStarted(request.id))
         }
-        guard isTranscriptionModelReady else {
-            let message = "\(selectedTranscriptionModel.shortName) is not ready. Open Muesli to finish model setup."
+        let modelGate = RecordingModelGate.decide(
+            isReady: isTranscriptionModelReady,
+            isDownloaded: selectedTranscriptionModel.isDownloaded && !isSelectedModelDownloadSuppressed,
+            isRemoving: isRemovingTranscriptionModel,
+            modelName: selectedTranscriptionModel.shortName
+        )
+        if modelGate != .ready {
+            KeyboardDiagnosticsLog.record("recording.modelNotReady", [
+                "decision": modelGate.diagnosticsValue,
+                "phase": String(describing: modelPreparation.phase),
+                "source": source
+            ])
+        }
+        // Load (or download) in the background, as before; a removed model stays removed.
+        if modelGate != .ready, !isRemovingTranscriptionModel, !isSelectedModelDownloadSuppressed {
+            prepareSelectedModel(reason: "\(source)_recording")
+        }
+        // Live text needs a loaded model; this recording is transcribed at stop instead.
+        let streamsLiveText = modelGate == .ready && selectedTranscriptionModel.supportsRealtimeStreaming
+        if case .refuse(let message) = modelGate {
             statusText = message
-            if !isSelectedModelDownloadSuppressed {
-                prepareSelectedModel(reason: "\(source)_recording")
-            }
             if deliversToKeyboard {
                 // Release only this failed startup's handoff, preserving any
                 // unrelated recording or armed microphone session.
@@ -5062,7 +5077,7 @@ final class DictationCoordinator {
                             try await startCheckpointingDictationRecorder(
                                 audioURL: audioURL,
                                 sessionID: session.id,
-                                enablesRealtimeTranscription: selectedTranscriptionModel.supportsRealtimeStreaming,
+                                enablesRealtimeTranscription: streamsLiveText,
                                 usesDurableCheckpoints: longModeThreshold != nil,
                                 validateStartup: validateStartup
                             )

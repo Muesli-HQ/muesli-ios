@@ -350,7 +350,7 @@ final class ActionButtonDictationTests: XCTestCase {
     }
 
     func testMissingModelReleasesActionButtonHandoff() async throws {
-        guard let model = LocalTranscriptionModel.allCases.first(where: { !$0.isDownloaded }) else {
+        guard let model = LocalTranscriptionModel.allCases.first(where: { !$0.isDownloaded && $0 != .appleSpeech }) else {
             throw XCTSkip("Requires an undownloaded model")
         }
         let defaults = UserDefaults.standard
@@ -372,6 +372,11 @@ final class ActionButtonDictationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AppSharedStore(containerURL: directory)
         let coordinator = DictationCoordinator(store: store)
+        // The coordinator may substitute an unavailable selection with a downloaded
+        // model, which now records while it loads instead of being refused.
+        guard coordinator.selectedTranscriptionModel == model else {
+            throw XCTSkip("\(model.shortName) is not selectable on this destination")
+        }
         guard case .failed = await coordinator.toggleActionButtonDictation() else {
             return XCTFail("Missing model must reject capture")
         }

@@ -40,13 +40,21 @@ final class StreamingMeetingRecorder: @unchecked Sendable {
     func start(
         chunksDirectory: URL,
         retainedAudioURL: URL?,
-        routeStage: String = "streaming recorder"
+        routeStage: String = "streaming recorder",
+        reusingActiveSession: Bool = false
     ) throws {
         guard !isRunning else { return }
         self.chunksDirectory = chunksDirectory
         try FileManager.default.createDirectory(at: chunksDirectory, withIntermediateDirectories: true)
 
-        _ = try AudioInputRouteManager.configureForRecording(stage: routeStage)
+        // A startup retry keeps the session the failed attempt activated. Setting
+        // the category again from the background is rejected ('!int'), and so is
+        // reactivating after a release ('!pla'); only the engine needs a restart.
+        if reusingActiveSession {
+            KeyboardDiagnosticsLog.record("audioSession.reused", ["stage": routeStage])
+        } else {
+            _ = try AudioInputRouteManager.configureForRecording(stage: routeStage)
+        }
 
         try startConfigured(routeStage: routeStage, retainedAudioURL: retainedAudioURL, chunksDirectory: chunksDirectory)
     }
@@ -112,13 +120,13 @@ final class StreamingMeetingRecorder: @unchecked Sendable {
                 "other_audio": String(AVAudioSession.sharedInstance().isOtherAudioPlaying),
                 "input_ports": AVAudioSession.sharedInstance().currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
             ])
-            cleanupAfterFailedStart()
-            if error is AudioRecorder.RecordingError {
-                throw error
-            }
-            throw AudioRecorder.RecordingError.recorderSetupFailed(
-                stage: "\(routeStage) (\(startupStep))", underlying: error
-            )
+            let failure = error is AudioRecorder.RecordingError
+                ? error
+                : AudioRecorder.RecordingError.recorderSetupFailed(stage: "\(routeStage) (\(startupStep))", underlying: error)
+            // The caller decides whether to retry; releasing audio here would
+            // make a background retry fail with '!pla'.
+            cleanupAfterFailedStart(deactivatingSession: !AudioEngineStartupRecovery.isRetryable(failure))
+            throw failure
         }
     }
 
@@ -195,7 +203,7 @@ final class StreamingMeetingRecorder: @unchecked Sendable {
         )
     }
 
-    func cancel() {
+    func cancel(deactivatingSession: Bool = true) {
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -209,7 +217,7 @@ final class StreamingMeetingRecorder: @unchecked Sendable {
         state = FileState()
         lock.unlock()
         writer?.cancel()
-        AudioInputRouteManager.deactivate()
+        if deactivatingSession { AudioInputRouteManager.deactivate() }
     }
 
     func currentPower() -> Float {
@@ -293,7 +301,7 @@ final class StreamingMeetingRecorder: @unchecked Sendable {
         return copy
     }
 
-    private func cleanupAfterFailedStart() {
+    private func cleanupAfterFailedStart(deactivatingSession: Bool = true) {
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -306,7 +314,7 @@ final class StreamingMeetingRecorder: @unchecked Sendable {
         lock.unlock()
         writer?.discardFailedStart()
         isRunning = false
-        AudioInputRouteManager.deactivate()
+        if deactivatingSession { AudioInputRouteManager.deactivate() }
     }
 
 }

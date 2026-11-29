@@ -4822,12 +4822,14 @@ final class DictationCoordinator {
             if let pipe = realtimeDictationBufferPipe {
                 fresh.onAudioBuffer = { [pipe] buffer in pipe.append(buffer) }
             }
+            // Retries happen only after a cleanup that kept the session active.
             try fresh.start(chunksDirectory: chunksDirectory, retainedAudioURL: audioURL,
-                            routeStage: "realtime dictation")
+                            routeStage: "realtime dictation",
+                            reusingActiveSession: startupAttempt > 1)
         } hasReceivedAudio: {
             candidate?.hasReceivedAudio == true
-        } cleanup: {
-            candidate?.cancel()
+        } cleanup: { willRetry in
+            candidate?.cancel(deactivatingSession: !willRetry)
             candidate = nil
         }
         guard let streamingRecorder = candidate else { throw CancellationError() }

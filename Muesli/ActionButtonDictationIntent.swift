@@ -241,7 +241,7 @@ enum ActionButtonCaptureStartup {
 /// Retry only the observed pre-capture engine failure, never an established recording.
 @MainActor
 enum AudioEngineStartupRecovery {
-    static func isRetryable(_ error: Error) -> Bool {
+    nonisolated static func isRetryable(_ error: Error) -> Bool {
         guard case AudioRecorder.RecordingError.recorderSetupFailed(let stage, let underlying) = error,
               stage == "realtime dictation (audio engine)" else { return false }
         let error = underlying as NSError
@@ -252,7 +252,9 @@ enum AudioEngineStartupRecovery {
         validate: () throws -> Void,
         start: () throws -> Void,
         hasReceivedAudio: () -> Bool,
-        cleanup: () -> Void,
+        // `willRetry` keeps the audio session active between attempts. A
+        // background app may not reactivate audio once it lets go of it ('!pla').
+        cleanup: (_ willRetry: Bool) -> Void,
         wait: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async throws {
         // At most three attempts under the original request and intent assertion.
@@ -264,7 +266,7 @@ enum AudioEngineStartupRecovery {
                 return
             } catch {
                 let retry = attempt < 3 && !hasReceivedAudio() && isRetryable(error)
-                cleanup()
+                cleanup(retry)
                 guard retry else { throw error }
                 try validate()
                 KeyboardDiagnosticsLog.record("recording.startRetry", ["attempt": String(attempt + 1)])

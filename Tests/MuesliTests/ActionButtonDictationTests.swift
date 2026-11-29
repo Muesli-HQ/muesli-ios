@@ -65,34 +65,52 @@ final class ActionButtonDictationTests: XCTestCase {
         var cleanups = 0
         var waits: [Duration] = []
         var published = false
+        var retryFlags: [Bool] = []
         try await ActionButtonCaptureStartup.run(validateOwnership: {}) {
             try await AudioEngineStartupRecovery.run(validate: {}) {
                 attempts += 1
                 XCTAssertFalse(published)
                 if attempts < 3 { throw self.transientEngineError }
-            } hasReceivedAudio: { false } cleanup: {
+            } hasReceivedAudio: { false } cleanup: { willRetry in
                 cleanups += 1
+                retryFlags.append(willRetry)
             } wait: { waits.append($0) }
         } publishActivity: { published = true } cancelAudio: { XCTFail("Unexpected cancellation") }
         XCTAssertEqual(attempts, 3)
         XCTAssertEqual(cleanups, 2)
+        // Both failed attempts were followed by another, so audio stays active.
+        XCTAssertEqual(retryFlags, [true, true])
         XCTAssertEqual(waits, [.milliseconds(250), .milliseconds(500)])
         XCTAssertTrue(published)
+    }
+
+    func testRetryableEngineFailureIsRecognizedFromTheRecorderError() {
+        XCTAssertTrue(AudioEngineStartupRecovery.isRetryable(transientEngineError))
+        XCTAssertFalse(AudioEngineStartupRecovery.isRetryable(AudioRecorder.RecordingError.recorderSetupFailed(
+            stage: "realtime dictation (input tap)",
+            underlying: NSError(domain: "com.apple.coreaudio.avfaudio", code: 2003329396))))
     }
 
     func testStartupRetriesAreBoundedAndExcludeAudioAlreadyReceived() async {
         for received in [false, true] {
             var attempts = 0
             var cleanups = 0
+            var retryFlags: [Bool] = []
             do {
                 try await AudioEngineStartupRecovery.run(validate: {}) {
                     attempts += 1
                     throw self.transientEngineError
-                } hasReceivedAudio: { received } cleanup: { cleanups += 1 } wait: { _ in }
+                } hasReceivedAudio: { received } cleanup: { willRetry in
+                    cleanups += 1
+                    retryFlags.append(willRetry)
+                } wait: { _ in }
                 XCTFail("Expected failure")
             } catch {
                 XCTAssertEqual(attempts, received ? 1 : 3)
                 XCTAssertEqual(cleanups, attempts)
+                // Only the final cleanup releases the audio session.
+                XCTAssertEqual(retryFlags.last, false)
+                XCTAssertEqual(retryFlags.dropLast().allSatisfy { $0 }, true)
             }
         }
     }
@@ -106,7 +124,7 @@ final class ActionButtonDictationTests: XCTestCase {
             }) {
                 attempts += 1
                 throw self.transientEngineError
-            } hasReceivedAudio: { false } cleanup: {} wait: { _ in ownsRequest = false }
+            } hasReceivedAudio: { false } cleanup: { _ in } wait: { _ in ownsRequest = false }
             XCTFail("Expected cancellation")
         } catch is CancellationError {
             XCTAssertEqual(attempts, 1)
@@ -121,7 +139,7 @@ final class ActionButtonDictationTests: XCTestCase {
                 try await AudioEngineStartupRecovery.run(validate: {}) {
                     attempts += 1
                     throw error
-                } hasReceivedAudio: { false } cleanup: {} wait: { _ in XCTFail("Must not retry") }
+                } hasReceivedAudio: { false } cleanup: { _ in } wait: { _ in XCTFail("Must not retry") }
                 XCTFail("Expected failure")
             } catch { XCTAssertEqual(attempts, 1) }
         }

@@ -150,6 +150,8 @@ final class DictationCoordinator {
     var iCloudSyncStatusText: String?
     var isICloudSyncInProgress = false
     var settingsNavigationRequestID: UUID?
+    /// Meeting to open after a tap on its Live Activity.
+    var meetingNavigationRequestID: UUID?
     var inputSettingsNavigationRequestID: UUID?
     var syncSetupRequestID: UUID? {
         didSet {
@@ -1409,6 +1411,12 @@ final class DictationCoordinator {
         }
 
         if handleSettingsURL(url) {
+            return
+        }
+
+        if url.scheme == MuesliAppConstants.urlScheme, url.host == MuesliAppConstants.meetingHost,
+           let sessionID = UUID(uuidString: url.lastPathComponent) {
+            meetingNavigationRequestID = sessionID
             return
         }
 
@@ -5988,6 +5996,18 @@ final class DictationCoordinator {
             // ~4 s on picophone, past the window in which a backgrounded Action
             // Button intent may start audio ('!pla'). The VAD ignores samples
             // until it starts, so nothing it needs is lost.
+            // Apple asks an AudioRecordingIntent to start its Live Activity
+            // before recording. It takes ~50 ms, unlike the VAD model load.
+            if requiresLiveActivity {
+                let started = await liveActivityController.start(
+                    session: session, requestID: nil, phase: "Preparing", detail: "Preparing a meeting recording"
+                )
+                guard started else {
+                    throw ActionButtonCaptureError.unavailable("Enable Live Activities for meetings in Muesli and iOS Settings, then try again.")
+                }
+                try ensureMeetingLifecycleActive(sessionID: session.id)
+            }
+
             let vadSlot = StreamingVadControllerSlot()
             let meetingSessionID = session.id
             // The first engine start after activation can fail with 'what'
@@ -6027,16 +6047,6 @@ final class DictationCoordinator {
             KeyboardDiagnosticsLog.record("meeting.audioStarted", ["attempt": String(startupAttempt)])
             let vadController: StreamingVadController
             do {
-                if requiresLiveActivity {
-                    let started = await liveActivityController.start(
-                        session: session, requestID: nil, phase: "Preparing", detail: "Preparing a meeting recording"
-                    )
-                    guard started else {
-                        throw ActionButtonCaptureError.unavailable("Enable Live Activities for meetings in Muesli and iOS Settings, then try again.")
-                    }
-                    try ensureMeetingLifecycleActive(sessionID: session.id)
-                }
-
                 let vadManager = try await VadManager()
                 try ensureMeetingLifecycleActive(sessionID: session.id)
                 vadController = StreamingVadController(vadManager: vadManager)

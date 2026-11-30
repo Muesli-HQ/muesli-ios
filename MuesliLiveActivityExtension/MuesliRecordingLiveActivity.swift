@@ -12,6 +12,7 @@ struct MuesliRecordingLiveActivity: Widget {
                 showsStopControl: context.attributes.showsStopControl,
                 showsWaveform: context.attributes.showsDictationWaveform == true
             )
+                .widgetURL(context.state.copyURL ?? context.state.openURL)
                 .activityBackgroundTint(.black)
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -71,7 +72,7 @@ struct MuesliRecordingLiveActivity: Widget {
             }
             .keylineTint(context.attributes.showsDictationWaveform == true
                 ? LiveActivityInputWaveform.tint : color(for: context.state.accent))
-            .widgetURL(context.state.copyURL)
+            .widgetURL(context.state.copyURL ?? context.state.openURL)
         }
     }
 

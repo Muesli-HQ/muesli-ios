@@ -47,6 +47,9 @@ struct RootView: View {
         .onChange(of: coordinator.syncSetupRequestID) { _, requestID in
             navigateToSettingsIfNeeded(requestID)
         }
+        .onChange(of: coordinator.meetingNavigationRequestID) { _, sessionID in
+            if sessionID != nil { selectedSection = .meetings }
+        }
         .onChange(of: coordinator.settingsNavigationRequestID) { _, requestID in
             navigateToSettingsIfNeeded(requestID)
         }

@@ -266,13 +266,17 @@ actor MuesliLiveActivityController {
     }
 
     private func contentState(phase: String, detail: String, session: RecordingSession) -> MuesliLiveActivityAttributes.ContentState {
-        MuesliLiveActivityAttributes.ContentState(
+        var state = MuesliLiveActivityAttributes.ContentState(
             title: session.title ?? session.kind.title,
             phase: phase,
             detail: detail,
             startedAt: session.startedAt ?? session.createdAt,
             accent: accent(for: phase)
         )
+        if session.kind == .meeting {
+            state.openURL = URL(string: "\(MuesliAppConstants.urlScheme)://\(MuesliAppConstants.meetingHost)/\(session.id.uuidString)")
+        }
+        return state
     }
 
     private func existingActivity(for session: RecordingSession) -> Activity<MuesliLiveActivityAttributes>? {

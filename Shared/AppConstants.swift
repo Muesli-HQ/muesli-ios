@@ -17,6 +17,7 @@ enum MuesliAppConstants {
     static let dictateHost = "dictate"
     static let syncHost = "sync"
     static let settingsHost = "settings"
+    static let meetingHost = "meeting"
     static let debugHost = "debug"
     static let resetOnboardingPath = "/reset-onboarding"
     static let resetOnboardingLaunchArgument = "--muesli-reset-onboarding"

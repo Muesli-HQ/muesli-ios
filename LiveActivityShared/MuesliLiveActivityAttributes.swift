@@ -13,6 +13,8 @@ struct MuesliLiveActivityAttributes: ActivityAttributes {
         // Optional for Live Activities created by older app versions.
         var waveform: [Double]? = nil
         var copyURL: URL? = nil
+        /// Opens the session's own screen when the activity is tapped.
+        var openURL: URL? = nil
 
         var isCapturingAudio: Bool {
             switch phase.lowercased() {

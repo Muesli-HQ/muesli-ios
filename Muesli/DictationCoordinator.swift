@@ -6049,8 +6049,10 @@ final class DictationCoordinator {
             let vadController: StreamingVadController
             do {
                 if requiresLiveActivity {
+                    // The microphone is already capturing, so show Recording
+                    // (timer, waveform, Stop) right away, as dictation does.
                     let started = await liveActivityController.start(
-                        session: session, requestID: nil, phase: "Preparing", detail: "Preparing a meeting recording"
+                        session: session, requestID: nil, phase: "Recording", detail: "Meeting recording in progress"
                     )
                     guard started else {
                         throw ActionButtonCaptureError.unavailable("Enable Live Activities for meetings in Muesli and iOS Settings, then try again.")

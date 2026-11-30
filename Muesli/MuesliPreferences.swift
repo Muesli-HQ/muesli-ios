@@ -255,10 +255,10 @@ enum CustomLLMEndpoint {
               components.scheme?.lowercased() == "https",
               let host = components.host, !host.isEmpty
         else { return nil }
-        var path = components.path
+        var path = components.percentEncodedPath
         while path.hasSuffix("/") { path.removeLast() }
         if !path.hasSuffix(suffix) { path += suffix }
-        components.path = path
+        components.percentEncodedPath = path
         return components.url
     }
 }

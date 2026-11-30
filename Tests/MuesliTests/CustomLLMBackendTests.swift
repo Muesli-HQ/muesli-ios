@@ -24,6 +24,13 @@ final class CustomLLMBackendTests: XCTestCase {
         )
     }
 
+    func testEndpointKeepsPercentEncodedPathSegments() {
+        XCTAssertEqual(
+            CustomLLMEndpoint.chatCompletionsURL(from: "https://host.example/proxy/team%2Fmodel/v1")?.absoluteString,
+            "https://host.example/proxy/team%2Fmodel/v1/chat/completions"
+        )
+    }
+
     func testEndpointAcceptsAnUppercaseScheme() {
         XCTAssertNotNil(CustomLLMEndpoint.chatCompletionsURL(from: "HTTPS://studio.example.ts.net/v1"))
     }

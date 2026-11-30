@@ -251,13 +251,14 @@ enum CustomLLMEndpoint {
     /// Accepts a base URL (`https://host/v1`) or a pasted full path, and returns the chat completions URL.
     /// Only https is accepted, so keys and transcripts never travel in the clear.
     static func chatCompletionsURL(from value: String) -> URL? {
-        var text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        while text.hasSuffix("/") { text.removeLast() }
-        if text.hasSuffix(suffix) { text.removeLast(suffix.count) }
-        guard let components = URLComponents(string: text + suffix),
-              components.scheme == "https",
+        guard var components = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
+              components.scheme?.lowercased() == "https",
               let host = components.host, !host.isEmpty
         else { return nil }
+        var path = components.path
+        while path.hasSuffix("/") { path.removeLast() }
+        if !path.hasSuffix(suffix) { path += suffix }
+        components.path = path
         return components.url
     }
 }

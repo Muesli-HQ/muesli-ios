@@ -24,6 +24,17 @@ final class CustomLLMBackendTests: XCTestCase {
         )
     }
 
+    func testEndpointAcceptsAnUppercaseScheme() {
+        XCTAssertNotNil(CustomLLMEndpoint.chatCompletionsURL(from: "HTTPS://studio.example.ts.net/v1"))
+    }
+
+    func testEndpointKeepsAQueryOnTheURL() {
+        XCTAssertEqual(
+            CustomLLMEndpoint.chatCompletionsURL(from: "https://studio.example.ts.net/v1?route=local")?.absoluteString,
+            "https://studio.example.ts.net/v1/chat/completions?route=local"
+        )
+    }
+
     func testEndpointRejectsEmptyNonHTTPSAndUnparseableValues() {
         XCTAssertNil(CustomLLMEndpoint.chatCompletionsURL(from: ""))
         XCTAssertNil(CustomLLMEndpoint.chatCompletionsURL(from: "   "))

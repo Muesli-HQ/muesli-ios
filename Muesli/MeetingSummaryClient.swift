@@ -67,15 +67,16 @@ enum MeetingSummaryClient {
         let model = configuration.model
         let template = configuration.template
         let apiKey = configuration.apiKey
+        let baseURL = configuration.baseURL
         try Task.checkCancellation()
-        let notes = try await generate(backend: backend, model: model, apiKey: apiKey,
+        let notes = try await generate(backend: backend, model: model, apiKey: apiKey, baseURL: baseURL,
             systemPrompt: baseSummaryInstructions,
             userPrompt: summaryPrompt(transcript: transcript, meetingTitle: meetingTitle,
                                       manualNotesToRetain: manualNotesToRetain, template: template), maxTokens: maxOutputTokens)
         try Task.checkCancellation()
         let title: String
         do {
-            title = try await generate(backend: backend, model: model, apiKey: apiKey,
+            title = try await generate(backend: backend, model: model, apiKey: apiKey, baseURL: baseURL,
                 systemPrompt: titleInstructions, userPrompt: String(transcript.prefix(6000)) + optionalNotesSection(header: "Written notes:", notes: manualNotesToRetain), maxTokens: 1024)
                 .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "\"")))
         } catch {
@@ -114,11 +115,19 @@ enum MeetingSummaryClient {
         """
     }
 
-    private static func generate(backend: MeetingSummaryBackend, model: String, apiKey: String,
+    private static func generate(backend: MeetingSummaryBackend, model: String, apiKey: String, baseURL: String,
                                  systemPrompt: String, userPrompt: String, maxTokens: Int) async throws -> String {
         try Task.checkCancellation()
         if backend == .chatGPT {
             return try await callChatGPT(systemPrompt: systemPrompt, userPrompt: userPrompt, model: model)
+        }
+        if backend == .customLLM {
+            // The key is optional here: a server on a private network may not ask for one.
+            guard let url = CustomLLMEndpoint.chatCompletionsURL(from: baseURL), !model.isEmpty else {
+                throw MeetingSummaryError.missingCredentials(backend)
+            }
+            return try await callChatCompletions(url: url, backend: backend.label, apiKey: apiKey,
+                model: model, systemPrompt: systemPrompt, userPrompt: userPrompt, maxTokens: maxTokens, extraHeaders: [:])
         }
         guard !apiKey.isEmpty else { throw MeetingSummaryError.missingCredentials(backend) }
         if backend == .openRouter {
@@ -254,24 +263,8 @@ enum MeetingSummaryClient {
         maxTokens: Int,
         extraHeaders: [String: String]
     ) async throws -> String {
-        let body: [String: Any] = [
-            "model": model,
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": userPrompt],
-            ],
-        ]
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 300
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        for (key, value) in extraHeaders {
-            request.setValue(value, forHTTPHeaderField: key)
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
+        let request = try chatCompletionsRequest(url: url, apiKey: apiKey, model: model,
+            systemPrompt: systemPrompt, userPrompt: userPrompt, extraHeaders: extraHeaders)
         do {
             let session = URLSession(configuration: ChatGPTResponsesTransport.sessionConfiguration(streaming: false))
             defer { session.invalidateAndCancel() }
@@ -292,6 +285,29 @@ enum MeetingSummaryClient {
             }
             throw MeetingSummaryError.requestFailed(backend: backend, underlying: error)
         }
+    }
+
+    static func chatCompletionsRequest(url: URL, apiKey: String, model: String, systemPrompt: String,
+                                       userPrompt: String, extraHeaders: [String: String]) throws -> URLRequest {
+        let body: [String: Any] = [
+            "model": model,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": userPrompt],
+            ],
+        ]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 300
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !apiKey.isEmpty {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        for (key, value) in extraHeaders {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
     }
 
     private static func callChatGPT(systemPrompt: String, userPrompt: String, model: String) async throws -> String {
@@ -376,10 +392,12 @@ struct MeetingSummaryConfiguration {
     let model: String
     let template: MeetingTemplatePreset
     let apiKey: String
+    var baseURL = ""
 
     static func current() -> Self {
         let backend = MuesliPreferences.meetingSummaryBackend
         return Self(backend: backend, model: MuesliPreferences.summaryModel(for: backend),
-                    template: MuesliPreferences.meetingTemplate, apiKey: MeetingSummaryClient.storedAPIKey(for: backend))
+                    template: MuesliPreferences.meetingTemplate, apiKey: MeetingSummaryClient.storedAPIKey(for: backend),
+                    baseURL: MuesliPreferences.customLLMBaseURL)
     }
 }

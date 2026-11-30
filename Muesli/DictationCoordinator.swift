@@ -6114,22 +6114,11 @@ final class DictationCoordinator {
                 await liveActivityController.end(phase: "Failed", detail: error.localizedDescription, session: session, dismissal: .immediate)
             }
             guard isCurrentMeetingLifecycle(sessionID: session.id) else { return }
-            let operationID = meetingLifecycleRunner?.id
-            _ = try? store.transitionMeetingSession(
-                id: session.id,
-                expectedPhases: [.recording],
-                expectedOperationID: operationID,
-                update: { persisted in
-                    persisted.phase = .failed
-                    persisted.errorMessage = error.localizedDescription
-                    persisted.meetingOperationID = nil
-                }
-            )
-            activeSession = nil
-            meetingStatusText = error.localizedDescription
+            // Nothing was recorded, so keep no meeting row. Repeated failed
+            // Action Button presses otherwise filled Meetings with empty entries.
             stopMetering()
-            finishMeetingLifecycle(sessionID: session.id)
-            refreshHistory()
+            abortCancelledMeeting(session)
+            meetingStatusText = error.localizedDescription
             AppTelemetry.failure(
                 "meeting_recording_failed",
                 domain: .meeting,

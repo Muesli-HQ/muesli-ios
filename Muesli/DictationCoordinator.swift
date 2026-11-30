@@ -5984,25 +5984,20 @@ final class DictationCoordinator {
 
             try ensureMeetingLifecycleActive(sessionID: session.id)
 
-            let vadManager = try await VadManager()
-
-            try ensureMeetingLifecycleActive(sessionID: session.id)
-
-            let vadController = StreamingVadController(vadManager: vadManager)
+            // Start audio before loading the VAD model. Loading it first took
+            // ~4 s on picophone, past the window in which a backgrounded Action
+            // Button intent may start audio ('!pla'). The VAD ignores samples
+            // until it starts, so nothing it needs is lost.
+            let vadSlot = StreamingVadControllerSlot()
             let streamingRecorder = StreamingMeetingRecorder()
             streamingRecorder.onRecordingFailure = { [weak self] failure in
                 Task { @MainActor in
                     self?.handleMeetingRecordingWriterFailure(failure)
                 }
             }
-            vadController.onChunkBoundary = { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.rotateActiveMeetingChunk()
-                }
-            }
-            streamingRecorder.onAudioSamples = { [vadController, meetingVadQueue] samples in
+            streamingRecorder.onAudioSamples = { [vadSlot, meetingVadQueue] samples in
                 meetingVadQueue.async {
-                    vadController.processAudio(samples)
+                    vadSlot.controller?.processAudio(samples)
                 }
             }
 
@@ -6013,6 +6008,8 @@ final class DictationCoordinator {
                 retainedAudioURL: audioURL,
                 routeStage: "meeting recording"
             )
+            KeyboardDiagnosticsLog.record("meeting.audioStarted")
+            let vadController: StreamingVadController
             do {
                 if requiresLiveActivity {
                     let started = await liveActivityController.start(
@@ -6024,9 +6021,18 @@ final class DictationCoordinator {
                     try ensureMeetingLifecycleActive(sessionID: session.id)
                 }
 
+                let vadManager = try await VadManager()
                 try ensureMeetingLifecycleActive(sessionID: session.id)
+                vadController = StreamingVadController(vadManager: vadManager)
+                vadController.onChunkBoundary = { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.rotateActiveMeetingChunk()
+                    }
+                }
+                vadSlot.controller = vadController
+                KeyboardDiagnosticsLog.record("meeting.vadReady")
             } catch {
-                vadController.stop()
+                vadSlot.controller?.stop()
                 streamingRecorder.cancel()
                 throw error
             }

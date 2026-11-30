@@ -213,3 +213,14 @@ final class StreamingVadController: @unchecked Sendable {
         return body(&state)
     }
 }
+
+/// Lets the recorder start before the VAD model has loaded.
+final class StreamingVadControllerSlot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: StreamingVadController?
+
+    var controller: StreamingVadController? {
+        get { lock.lock(); defer { lock.unlock() }; return storage }
+        set { lock.lock(); storage = newValue; lock.unlock() }
+    }
+}

@@ -47,6 +47,13 @@ struct RootView: View {
         .onChange(of: coordinator.syncSetupRequestID) { _, requestID in
             navigateToSettingsIfNeeded(requestID)
         }
+        .onChange(of: coordinator.meetingNavigationRequestID) { _, sessionID in
+            guard sessionID != nil else { return }
+            // Do not open the meeting underneath the drawer or search.
+            isDrawerOpen = false
+            showsHistorySearch = false
+            selectedSection = .meetings
+        }
         .onChange(of: coordinator.settingsNavigationRequestID) { _, requestID in
             navigateToSettingsIfNeeded(requestID)
         }

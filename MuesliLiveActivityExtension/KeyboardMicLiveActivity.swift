@@ -13,7 +13,7 @@ struct KeyboardMicLiveActivity: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) { controls(context) }
             } compactLeading: {
-                LiveActivityMicrophoneMark()
+                LiveActivityLeadingMark()
                     .accessibilityLabel("Muesli microphone on")
             } compactTrailing: {
                 if context.state.isRecording {
@@ -31,7 +31,7 @@ struct KeyboardMicLiveActivity: Widget {
                     LiveActivityInputWaveform(samples: context.state.waveform)
                         .frame(width: 24, height: 20)
                 } else {
-                    LiveActivityMicrophoneMark()
+                    LiveActivityLeadingMark()
                         .accessibilityLabel(context.state.title)
                 }
             }

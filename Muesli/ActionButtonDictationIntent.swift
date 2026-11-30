@@ -241,9 +241,9 @@ enum ActionButtonCaptureStartup {
 /// Retry only the observed pre-capture engine failure, never an established recording.
 @MainActor
 enum AudioEngineStartupRecovery {
-    static func isRetryable(_ error: Error) -> Bool {
+    nonisolated static func isRetryable(_ error: Error) -> Bool {
         guard case AudioRecorder.RecordingError.recorderSetupFailed(let stage, let underlying) = error,
-              stage == "realtime dictation (audio engine)" else { return false }
+              stage.hasSuffix("(audio engine)") else { return false }
         let error = underlying as NSError
         return error.domain == "com.apple.coreaudio.avfaudio" && error.code == 2003329396
     }
@@ -252,8 +252,12 @@ enum AudioEngineStartupRecovery {
         validate: () throws -> Void,
         start: () throws -> Void,
         hasReceivedAudio: () -> Bool,
-        cleanup: () -> Void,
-        wait: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        // `willRetry` keeps the audio session active between attempts. A
+        // background app may not reactivate audio once it lets go of it ('!pla').
+        cleanup: (_ willRetry: Bool) -> Void,
+        wait: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        // Releases the session a retry kept active if startup ends before the next attempt.
+        releaseRetainedSession: () -> Void = { AudioInputRouteManager.deactivate() }
     ) async throws {
         // At most three attempts under the original request and intent assertion.
         for attempt in 1...3 {
@@ -264,11 +268,16 @@ enum AudioEngineStartupRecovery {
                 return
             } catch {
                 let retry = attempt < 3 && !hasReceivedAudio() && isRetryable(error)
-                cleanup()
+                cleanup(retry)
                 guard retry else { throw error }
-                try validate()
-                KeyboardDiagnosticsLog.record("recording.startRetry", ["attempt": String(attempt + 1)])
-                try await wait(.milliseconds(attempt * 250))
+                do {
+                    try validate()
+                    KeyboardDiagnosticsLog.record("recording.startRetry", ["attempt": String(attempt + 1)])
+                    try await wait(.milliseconds(attempt * 250))
+                } catch {
+                    releaseRetainedSession()
+                    throw error
+                }
             }
         }
     }

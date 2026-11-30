@@ -21,6 +21,8 @@ struct ActionButtonOnboardingView: View {
     @State private var showFileSharing = false
     @AppStorage("actionButton.guidedSetup.settingsOpened.v1") private var settingsOpened = false
     @State private var openingImport = false
+    /// After the first setup, open on a short summary instead of the walkthrough.
+    @State private var isManaging = false
 
     private var mode: ActionButtonCaptureMode { ActionButtonCaptureMode(rawValue: selectedMode) ?? .dictation }
     private var step: ActionButtonSetupStep { ActionButtonSetupStep(rawValue: savedStep) ?? .choose }
@@ -49,17 +51,21 @@ struct ActionButtonOnboardingView: View {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
                 }.accessibilityLabel("Close setup")
             }.padding(.horizontal, 24).padding(.top, 8)
-            HStack(spacing: 8) {
-                ForEach(visibleSteps, id: \.rawValue) { item in
-                    Capsule().fill(item.rawValue <= step.rawValue ? tint : MuesliTheme.backgroundHover).frame(height: 3)
-                }
-            }.padding(24)
-                .accessibilityLabel("Step \((visibleSteps.firstIndex(of: step) ?? 0) + 1) of \(visibleSteps.count)")
+            if isManaging {
+                Color.clear.frame(height: 24)
+            } else {
+                HStack(spacing: 8) {
+                    ForEach(visibleSteps, id: \.rawValue) { item in
+                        Capsule().fill(item.rawValue <= step.rawValue ? tint : MuesliTheme.backgroundHover).frame(height: 3)
+                    }
+                }.padding(24)
+                    .accessibilityLabel("Step \((visibleSteps.firstIndex(of: step) ?? 0) + 1) of \(visibleSteps.count)")
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         Color.clear.frame(height: 0).id("top")
-                        content
+                        if isManaging { manageContent } else { content }
                         if dynamicTypeSize.isAccessibilitySize { footer }
                     }.frame(maxWidth: 560, alignment: .leading)
                         .padding(.horizontal, 24).padding(.bottom, 24).frame(maxWidth: .infinity)
@@ -75,13 +81,16 @@ struct ActionButtonOnboardingView: View {
         .task { await refresh() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refresh() } } }
         .onAppear {
+            isManaging = setupCompleted
             #if DEBUG
             let args = ProcessInfo.processInfo.arguments
-            if args.contains("--muesli-ui-testing-action-button-onboarding") { savedStep = 0; importOpened = false; settingsOpened = false }
+            if args.contains("--muesli-ui-testing-action-button-onboarding") { savedStep = 0; importOpened = false; settingsOpened = false; isManaging = false }
             if args.contains("--muesli-ui-testing-action-button-assignment") { savedStep = 3 }
             if args.contains("--muesli-ui-testing-action-button-add") { savedStep = 2 }
             if args.contains("--muesli-ui-testing-action-button-returned") { savedStep = 3; settingsOpened = true }
             if args.contains("--muesli-ui-testing-action-button-meeting") { selectedMode = "meeting" }
+            if args.contains(where: { $0.hasPrefix("--muesli-ui-testing-action-button-") }) { isManaging = false }
+            if args.contains("--muesli-ui-testing-action-button-manage") { setupCompleted = true; isManaging = true }
             #endif
         }
     }
@@ -113,7 +122,7 @@ struct ActionButtonOnboardingView: View {
                     if settings.authorizationStatus == .denied { openSettings() }
                     else { _ = try? await center.requestAuthorization(options: [.alert]) }
                     await refresh()
-                }}.frame(minHeight: 44).foregroundStyle(tint)
+                }}.buttonStyle(ActionButtonTextStyle(color: tint, alignment: .leading))
             }
         case .add:
             heading("Add to Shortcuts", "One small addition.\nReady every day.", "Apple’s Shortcuts app connects your Action Button to Muesli.")
@@ -135,9 +144,42 @@ struct ActionButtonOnboardingView: View {
             Text("Return here when you’ve selected it. This replaces the button’s current assignment.")
                 .foregroundStyle(MuesliTheme.textSecondary)
             if mode == .dictation {
-                Button("Can’t find it? Add the shortcut again") { go(.add) }.frame(minHeight: 44).foregroundStyle(tint)
+                Button("Can’t find it? Add the shortcut again") { go(.add) }.buttonStyle(ActionButtonTextStyle(color: tint, alignment: .leading))
             }
         }
+    }
+
+    private var otherMode: ActionButtonCaptureMode { mode == .dictation ? .meeting : .dictation }
+
+    @ViewBuilder private var manageContent: some View {
+        heading("Action Button", "Your button is ready.",
+                mode == .dictation ? "A press starts a dictation. A second press stops it and copies your words."
+                    : "A press starts a meeting recording. A second press stops it and saves it in Meetings.")
+        shortcutCard
+        Text("Switch to").font(MuesliTheme.headline())
+        ActionButtonModeCard(mode: otherMode, selected: false) { switchMode(to: otherMode) }
+        Text("Switching takes one step: pick the other shortcut for your Action Button in iPhone Settings.")
+            .foregroundStyle(MuesliTheme.textSecondary)
+        Button("Run the full setup again") {
+            setupCompleted = false
+            importOpened = false
+            settingsOpened = false
+            go(.choose)
+            isManaging = false
+        }.buttonStyle(ActionButtonTextStyle(color: tint, alignment: .leading))
+    }
+
+    /// Skip the steps already done: permissions carry over, so only the
+    /// shortcut has to be added (dictation) and assigned.
+    private func switchMode(to newMode: ActionButtonCaptureMode) {
+        // Not done until the new shortcut is assigned; reopening resumes the steps.
+        setupCompleted = false
+        selectedMode = newMode.rawValue
+        importOpened = false
+        settingsOpened = false
+        if !captureReady { go(.prepare) }
+        else { go(newMode == .dictation ? .add : .assign) }
+        isManaging = false
     }
 
     private var shortcutCard: some View {
@@ -153,21 +195,25 @@ struct ActionButtonOnboardingView: View {
 
     private var footer: some View {
         VStack(spacing: 10) {
+            if isManaging {
+                Button("Done") { dismiss() }
+                    .buttonStyle(ActionButtonFilledStyle(tint: tint))
+                    .accessibilityIdentifier("actionButton.done")
+            } else {
             Button(primaryTitle) { primaryAction() }
-                .font(MuesliTheme.headline()).foregroundStyle(Color(hex: 0x101721))
-                .frame(maxWidth: .infinity, minHeight: 54)
-                .background(tint, in: RoundedRectangle(cornerRadius: 16))
+                .buttonStyle(ActionButtonFilledStyle(tint: tint))
                 .disabled(openingImport || (step == .add && shortcutURL == nil))
                 .accessibilityIdentifier(step == .assign ? "actionButton.openSettings" : "actionButton.primaryAction")
             if step == .add && importOpened {
-                Button("Add to Shortcuts again") { openShortcutImport() }.frame(minHeight: 44).foregroundStyle(tint)
+                Button("Add to Shortcuts again") { openShortcutImport() }.buttonStyle(ActionButtonTextStyle(color: tint))
             }
             if step == .assign && settingsOpened {
-                Button("Open Settings again") { openSettings() }.frame(minHeight: 44).foregroundStyle(tint)
+                Button("Open Settings again") { openSettings() }.buttonStyle(ActionButtonTextStyle(color: tint))
             }
             if step != .choose {
                 Button("Back") { go(step == .assign && mode == .meeting ? .prepare : step.previous) }
-                    .frame(minHeight: 44).foregroundStyle(MuesliTheme.textSecondary)
+                    .buttonStyle(ActionButtonTextStyle(color: MuesliTheme.textSecondary))
+            }
             }
         }.buttonStyle(.plain)
     }
@@ -180,8 +226,8 @@ struct ActionButtonOnboardingView: View {
             if !liveActivityReady { return "Enable Live Activities" }
             if !coordinator.selectedTranscriptionModel.isDownloaded { return "Choose a downloaded model" }
             return "Continue"
-        case .add: return openingImport ? "Opening Shortcuts…" : (importOpened ? "I added it — Continue" : "Add to Shortcuts")
-        case .assign: return settingsOpened ? "I’ve assigned it — Done" : "Open Settings"
+        case .add: return openingImport ? "Opening Shortcuts…" : (importOpened ? "I’ve added it" : "Add to Shortcuts")
+        case .assign: return settingsOpened ? "I’ve assigned it" : "Open Settings"
         }
     }
 
@@ -205,6 +251,10 @@ struct ActionButtonOnboardingView: View {
             if settingsOpened {
                 // Acknowledgement only; no recording-verification receipt is written.
                 setupCompleted = true
+                // The next visit opens the summary; a later full setup starts fresh.
+                go(.choose)
+                settingsOpened = false
+                importOpened = false
                 dismiss()
             } else { settingsOpened = true; openSettings() }
         }
@@ -241,6 +291,35 @@ struct ActionButtonOnboardingView: View {
                 Text(detail).foregroundStyle(MuesliTheme.textSecondary)
             }
         }
+    }
+}
+
+/// The whole pill is tappable, not only its title.
+private struct ActionButtonFilledStyle: ButtonStyle {
+    let tint: Color
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(MuesliTheme.headline()).foregroundStyle(Color(hex: 0x101721))
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(tint.opacity(isEnabled ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
+/// Text actions get a full-width, 44 pt tap target.
+private struct ActionButtonTextStyle: ButtonStyle {
+    let color: Color
+    var alignment: Alignment = .center
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: alignment)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
 

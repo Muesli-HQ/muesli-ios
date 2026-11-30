@@ -114,6 +114,10 @@ struct MeetingsView: View {
             .onAppear {
                 coordinator.ensureModelReadyForRecording()
                 refreshVisibleStateIfNeeded()
+                openRequestedMeeting()
+            }
+            .onChange(of: coordinator.meetingNavigationRequestID) { _, _ in
+                openRequestedMeeting()
             }
             .onChange(of: isActive) { _, active in
                 guard active else { return }
@@ -511,6 +515,12 @@ struct MeetingsView: View {
 
     private var isPrimaryMeetingActionDisabled: Bool {
         coordinator.isMeetingTranscribing || !coordinator.isTranscriptionModelReady
+    }
+
+    private func openRequestedMeeting() {
+        guard let sessionID = coordinator.meetingNavigationRequestID else { return }
+        coordinator.meetingNavigationRequestID = nil
+        navigationPath = [sessionID]
     }
 
     private func openMeeting(_ sessionID: UUID) {

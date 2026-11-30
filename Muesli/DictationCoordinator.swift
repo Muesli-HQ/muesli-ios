@@ -150,6 +150,8 @@ final class DictationCoordinator {
     var iCloudSyncStatusText: String?
     var isICloudSyncInProgress = false
     var settingsNavigationRequestID: UUID?
+    /// Meeting to open after a tap on its Live Activity.
+    var meetingNavigationRequestID: UUID?
     var inputSettingsNavigationRequestID: UUID?
     var syncSetupRequestID: UUID? {
         didSet {
@@ -1409,6 +1411,12 @@ final class DictationCoordinator {
         }
 
         if handleSettingsURL(url) {
+            return
+        }
+
+        if url.scheme == MuesliAppConstants.urlScheme, url.host == MuesliAppConstants.meetingHost,
+           let sessionID = UUID(uuidString: url.lastPathComponent) {
+            meetingNavigationRequestID = sessionID
             return
         }
 
@@ -4809,29 +4817,57 @@ final class DictationCoordinator {
             }
         }
 
+        let pipe = realtimeDictationBufferPipe
+        let streamingRecorder = try await startStreamingCapture(
+            chunksDirectory: chunksDirectory,
+            audioURL: audioURL,
+            routeStage: "realtime dictation",
+            validateStartup: validateStartup
+        ) { [weak self] recorder in
+            recorder.onRecordingFailure = { [weak self] failure in
+                Task { @MainActor in self?.handleVoiceNoteWriterFailure(failure) }
+            }
+            if let pipe {
+                recorder.onAudioBuffer = { [pipe] buffer in pipe.append(buffer) }
+            }
+        }
+        realtimeDictationRecorder = streamingRecorder
+        realtimeDictationChunksDirectory = chunksDirectory
+        isRealtimeDictationSessionActive = enablesRealtimeTranscription
+    }
+
+    /// Starts microphone capture for dictation and meetings alike. Both are
+    /// started from a backgrounded Action Button intent, so they share the
+    /// engine retry and wait until the microphone delivers samples.
+    private func startStreamingCapture(
+        chunksDirectory: URL,
+        audioURL: URL,
+        routeStage: String,
+        validateStartup: () throws -> Void,
+        configure: (StreamingMeetingRecorder) -> Void
+    ) async throws -> StreamingMeetingRecorder {
         var startupAttempt = 0
         var candidate: StreamingMeetingRecorder?
         try await AudioEngineStartupRecovery.run(validate: validateStartup) {
             startupAttempt += 1
-            KeyboardDiagnosticsLog.record("recording.engineAttempt", ["attempt": String(startupAttempt)])
+            KeyboardDiagnosticsLog.record("recording.engineAttempt", [
+                "attempt": String(startupAttempt), "stage": routeStage
+            ])
             let fresh = StreamingMeetingRecorder()
             candidate = fresh
-            fresh.onRecordingFailure = { [weak self] failure in
-                Task { @MainActor in self?.handleVoiceNoteWriterFailure(failure) }
-            }
-            if let pipe = realtimeDictationBufferPipe {
-                fresh.onAudioBuffer = { [pipe] buffer in pipe.append(buffer) }
-            }
+            configure(fresh)
+            // Retries happen only after a cleanup that kept the session active.
             try fresh.start(chunksDirectory: chunksDirectory, retainedAudioURL: audioURL,
-                            routeStage: "realtime dictation")
+                            routeStage: routeStage,
+                            reusingActiveSession: startupAttempt > 1)
         } hasReceivedAudio: {
             candidate?.hasReceivedAudio == true
-        } cleanup: {
-            candidate?.cancel()
+        } cleanup: { willRetry in
+            candidate?.cancel(deactivatingSession: !willRetry)
             candidate = nil
         }
         guard let streamingRecorder = candidate else { throw CancellationError() }
-        // Silence still produces buffers. Do not claim Listening until capture works.
+        // Silence still produces buffers. Do not claim capture until it works.
         do {
             let deadline = ContinuousClock.now.advanced(by: .seconds(1))
             while !streamingRecorder.hasReceivedAudio {
@@ -4847,10 +4883,8 @@ final class DictationCoordinator {
             streamingRecorder.cancel()
             throw error
         }
-        KeyboardDiagnosticsLog.record("recording.inputReady")
-        realtimeDictationRecorder = streamingRecorder
-        realtimeDictationChunksDirectory = chunksDirectory
-        isRealtimeDictationSessionActive = enablesRealtimeTranscription
+        KeyboardDiagnosticsLog.record("recording.inputReady", ["stage": routeStage])
+        return streamingRecorder
     }
 
     private func updateRealtimeDictationPartial(_ partial: String) {
@@ -4897,12 +4931,27 @@ final class DictationCoordinator {
             }
             transitionKeyboardSession(.handoffStarted(request.id))
         }
-        guard isTranscriptionModelReady else {
-            let message = "\(selectedTranscriptionModel.shortName) is not ready. Open Muesli to finish model setup."
+        let modelGate = RecordingModelGate.decide(
+            isReady: isTranscriptionModelReady,
+            isDownloaded: selectedTranscriptionModel.isDownloaded && !isSelectedModelDownloadSuppressed,
+            isRemoving: isRemovingTranscriptionModel,
+            modelName: selectedTranscriptionModel.shortName
+        )
+        if modelGate != .ready {
+            KeyboardDiagnosticsLog.record("recording.modelNotReady", [
+                "decision": modelGate.diagnosticsValue,
+                "phase": String(describing: modelPreparation.phase),
+                "source": source
+            ])
+        }
+        // Load (or download) in the background, as before; a removed model stays removed.
+        if modelGate != .ready, !isRemovingTranscriptionModel, !isSelectedModelDownloadSuppressed {
+            prepareSelectedModel(reason: "\(source)_recording")
+        }
+        // Live text needs a loaded model; this recording is transcribed at stop instead.
+        let streamsLiveText = modelGate == .ready && selectedTranscriptionModel.supportsRealtimeStreaming
+        if case .refuse(let message) = modelGate {
             statusText = message
-            if !isSelectedModelDownloadSuppressed {
-                prepareSelectedModel(reason: "\(source)_recording")
-            }
             if deliversToKeyboard {
                 // Release only this failed startup's handoff, preserving any
                 // unrelated recording or armed microphone session.
@@ -5060,7 +5109,7 @@ final class DictationCoordinator {
                             try await startCheckpointingDictationRecorder(
                                 audioURL: audioURL,
                                 sessionID: session.id,
-                                enablesRealtimeTranscription: selectedTranscriptionModel.supportsRealtimeStreaming,
+                                enablesRealtimeTranscription: streamsLiveText,
                                 usesDurableCheckpoints: longModeThreshold != nil,
                                 validateStartup: validateStartup
                             )
@@ -5883,7 +5932,11 @@ final class DictationCoordinator {
               statusText != "Transcribing",
               !isRemovingTranscriptionModel
         else { return nil }
-        MuesliHaptics.dictationStart()
+        // A backgrounded Action Button start must not fire a haptic right
+        // before activating the microphone; Action Button dictation never does.
+        if UIApplication.shared.applicationState == .active {
+            MuesliHaptics.dictationStart()
+        }
         activeMeetingTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Untitled Meeting"
             : title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5967,49 +6020,59 @@ final class DictationCoordinator {
 
             try ensureMeetingLifecycleActive(sessionID: session.id)
 
-            let vadManager = try await VadManager()
-
-            try ensureMeetingLifecycleActive(sessionID: session.id)
-
-            let vadController = StreamingVadController(vadManager: vadManager)
-            let streamingRecorder = StreamingMeetingRecorder()
-            streamingRecorder.onRecordingFailure = { [weak self] failure in
-                Task { @MainActor in
-                    self?.handleMeetingRecordingWriterFailure(failure)
-                }
-            }
-            vadController.onChunkBoundary = { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.rotateActiveMeetingChunk()
-                }
-            }
-            streamingRecorder.onAudioSamples = { [vadController, meetingVadQueue] samples in
-                meetingVadQueue.async {
-                    vadController.processAudio(samples)
-                }
-            }
-
-            try ensureMeetingLifecycleActive(sessionID: session.id)
-
-            try streamingRecorder.start(
+            // Start audio before loading the VAD model. Loading it first took
+            // ~4 s on picophone, past the window in which a backgrounded Action
+            // Button intent may start audio ('!pla'). The VAD ignores samples
+            // until it starts, so nothing it needs is lost.
+            // Same order as an Action Button dictation: microphone first, then
+            // the Live Activity, then meeting-only work (VAD) once audio flows.
+            let vadSlot = StreamingVadControllerSlot()
+            let meetingSessionID = session.id
+            let streamingRecorder = try await startStreamingCapture(
                 chunksDirectory: chunksDirectory,
-                retainedAudioURL: audioURL,
-                routeStage: "meeting recording"
-            )
+                audioURL: audioURL,
+                routeStage: "meeting recording",
+                validateStartup: { try self.ensureMeetingLifecycleActive(sessionID: meetingSessionID) }
+            ) { [weak self, vadSlot, meetingVadQueue] recorder in
+                recorder.onRecordingFailure = { [weak self] failure in
+                    Task { @MainActor in
+                        self?.handleMeetingRecordingWriterFailure(failure)
+                    }
+                }
+                recorder.onAudioSamples = { [vadSlot, meetingVadQueue] samples in
+                    meetingVadQueue.async {
+                        vadSlot.controller?.processAudio(samples)
+                    }
+                }
+            }
+            KeyboardDiagnosticsLog.record("meeting.audioStarted")
+            let vadController: StreamingVadController
             do {
+                let vadManager = try await VadManager()
+                try ensureMeetingLifecycleActive(sessionID: session.id)
+                vadController = StreamingVadController(vadManager: vadManager)
+                vadController.onChunkBoundary = { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.rotateActiveMeetingChunk()
+                    }
+                }
+                vadSlot.controller = vadController
+                KeyboardDiagnosticsLog.record("meeting.vadReady")
+
+                // Show Recording (timer, waveform, Stop) only once the meeting
+                // can be stopped and saved. A Stop during the VAD load (up to
+                // ~4 s cold) would cancel startup and discard the audio.
                 if requiresLiveActivity {
                     let started = await liveActivityController.start(
-                        session: session, requestID: nil, phase: "Preparing", detail: "Preparing a meeting recording"
+                        session: session, requestID: nil, phase: "Recording", detail: "Meeting recording in progress"
                     )
                     guard started else {
                         throw ActionButtonCaptureError.unavailable("Enable Live Activities for meetings in Muesli and iOS Settings, then try again.")
                     }
                     try ensureMeetingLifecycleActive(sessionID: session.id)
                 }
-
-                try ensureMeetingLifecycleActive(sessionID: session.id)
             } catch {
-                vadController.stop()
+                vadSlot.controller?.stop()
                 streamingRecorder.cancel()
                 throw error
             }
@@ -6035,13 +6098,24 @@ final class DictationCoordinator {
             prewarmModelIfNeeded(reason: "meeting_recording")
             refreshHistory()
             AppTelemetry.signal("meeting_recording_started")
-            Task {
-                await liveActivityController.start(
-                    session: session,
-                    requestID: nil,
+            if requiresLiveActivity {
+                // The Action Button intent returns this activity's identifier once
+                // startup finishes, so update it here. A detached start would race
+                // that return and could replace the activity iOS is validating.
+                await liveActivityController.update(
                     phase: "Recording",
-                    detail: "Meeting recording in progress"
+                    detail: "Meeting recording in progress",
+                    session: session
                 )
+            } else {
+                Task {
+                    await liveActivityController.start(
+                        session: session,
+                        requestID: nil,
+                        phase: "Recording",
+                        detail: "Meeting recording in progress"
+                    )
+                }
             }
         } catch is CancellationError {
             if requiresLiveActivity {
@@ -6054,22 +6128,11 @@ final class DictationCoordinator {
                 await liveActivityController.end(phase: "Failed", detail: error.localizedDescription, session: session, dismissal: .immediate)
             }
             guard isCurrentMeetingLifecycle(sessionID: session.id) else { return }
-            let operationID = meetingLifecycleRunner?.id
-            _ = try? store.transitionMeetingSession(
-                id: session.id,
-                expectedPhases: [.recording],
-                expectedOperationID: operationID,
-                update: { persisted in
-                    persisted.phase = .failed
-                    persisted.errorMessage = error.localizedDescription
-                    persisted.meetingOperationID = nil
-                }
-            )
-            activeSession = nil
-            meetingStatusText = error.localizedDescription
+            // Nothing was recorded, so keep no meeting row. Repeated failed
+            // Action Button presses otherwise filled Meetings with empty entries.
             stopMetering()
-            finishMeetingLifecycle(sessionID: session.id)
-            refreshHistory()
+            abortCancelledMeeting(session)
+            meetingStatusText = error.localizedDescription
             AppTelemetry.failure(
                 "meeting_recording_failed",
                 domain: .meeting,
@@ -7303,7 +7366,11 @@ final class DictationCoordinator {
                 Double(self?.meetingRecorder?.currentPower() ?? -160)
             },
             update: { [weak self] level in
-                self?.inputLevel = level
+                guard let self else { return }
+                self.inputLevel = level
+                if let sessionID = self.activeMeetingSessionID {
+                    self.publishLiveActivityWaveform(level, sessionID: sessionID)
+                }
             }
         )
     }
@@ -7419,10 +7486,9 @@ final class DictationCoordinator {
     #endif
 
     private func publishLiveActivityWaveform(_ level: Double, sessionID: UUID) {
-        guard isRecording,
+        guard isRecording || isMeetingRecording,
               let session = activeSession,
               session.id == sessionID,
-              session.kind != .meeting,
               (ActionButtonCaptureSource.isActionButton(session.source)
                 || (session.kind == .keyboardDictation && keyboardSessionKeeper.isRecordingSegment
                     && keyboardMicActivity.hasActivity(sessionID: keyboardMicSession.id))),

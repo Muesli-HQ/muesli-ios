@@ -12,6 +12,7 @@ struct MuesliRecordingLiveActivity: Widget {
                 showsStopControl: context.attributes.showsStopControl,
                 showsWaveform: context.attributes.showsDictationWaveform == true
             )
+                .widgetURL(context.state.copyURL ?? context.state.openURL)
                 .activityBackgroundTint(.black)
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -19,7 +20,7 @@ struct MuesliRecordingLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     LiveActivityStatusRow(
                         title: context.state.phase,
-                        subtitle: context.state.copyURL == nil ? "muesli" : "Saved on this iPhone",
+                        subtitle: statusSubtitle(state: context.state, kind: context.attributes.kind),
                         isRecording: context.state.isCapturingAudio && context.attributes.showsDictationWaveform == true,
                         samples: context.state.waveform
                     ) {
@@ -45,12 +46,7 @@ struct MuesliRecordingLiveActivity: Widget {
                     .padding(.bottom, 4)
                 }
             } compactLeading: {
-                if context.attributes.showsDictationWaveform == true {
-                    LiveActivityMicrophoneMark()
-                } else {
-                    LiveActivityBrandMark(assetName: "MuesliLiveActivityLogoSmall")
-                        .frame(width: 22, height: 22)
-                }
+                LiveActivityLeadingMark()
             } compactTrailing: {
                 if context.attributes.showsDictationWaveform == true && context.state.isCapturingAudio {
                     LiveActivityInputWaveform(samples: context.state.waveform)
@@ -71,7 +67,7 @@ struct MuesliRecordingLiveActivity: Widget {
             }
             .keylineTint(context.attributes.showsDictationWaveform == true
                 ? LiveActivityInputWaveform.tint : color(for: context.state.accent))
-            .widgetURL(context.state.copyURL)
+            .widgetURL(context.state.copyURL ?? context.state.openURL)
         }
     }
 
@@ -100,7 +96,7 @@ private struct LockScreenLiveActivityView: View {
         if showsWaveform {
             LiveActivityStatusRow(
                 title: state.phase,
-                subtitle: state.copyURL == nil ? "muesli" : "Saved on this iPhone",
+                subtitle: statusSubtitle(state: state, kind: kind),
                 isRecording: state.isCapturingAudio,
                 samples: state.waveform
             ) {
@@ -172,7 +168,7 @@ struct LiveActivityStatusRow<Controls: View>: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            LiveActivityMicrophoneMark()
+            LiveActivityLeadingMark()
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -187,11 +183,14 @@ struct LiveActivityStatusRow<Controls: View>: View {
     }
 }
 
-struct LiveActivityMicrophoneMark: View {
+/// Leading mark for every Muesli capture: the Muesli logo, for dictation,
+/// meetings and the keyboard microphone alike.
+struct LiveActivityLeadingMark: View {
     var body: some View {
-        Image(systemName: "mic.fill")
-            .foregroundStyle(LiveActivityInputWaveform.tint)
-            .accessibilityLabel("Muesli microphone")
+        LiveActivityBrandMark(assetName: "MuesliLiveActivityLogoSmall")
+            .frame(width: 22, height: 22)
+            .accessibilityElement()
+            .accessibilityLabel("Muesli")
     }
 }
 
@@ -241,7 +240,7 @@ private struct StopMeetingButton: View {
     }
 }
 
-private struct LiveActivityBrandMark: View {
+struct LiveActivityBrandMark: View {
     let assetName: String
 
     var body: some View {
@@ -278,6 +277,11 @@ private enum LiveActivityTypography {
     static let wordmark = Font.system(.callout, design: .default, weight: .semibold)
     static let body = Font.system(.subheadline, design: .default, weight: .regular)
     static let caption = Font.system(.caption, design: .default, weight: .regular)
+}
+
+private func statusSubtitle(state: MuesliLiveActivityAttributes.ContentState, kind: String) -> String {
+    if state.copyURL != nil { return "Saved on this iPhone" }
+    return kind == MuesliLiveActivityAttributes.meetingKind ? "Meeting note · muesli" : "muesli"
 }
 
 private func color(for accent: String) -> Color {

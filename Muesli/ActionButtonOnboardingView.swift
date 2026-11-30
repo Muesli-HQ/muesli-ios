@@ -21,6 +21,8 @@ struct ActionButtonOnboardingView: View {
     @State private var showFileSharing = false
     @AppStorage("actionButton.guidedSetup.settingsOpened.v1") private var settingsOpened = false
     @State private var openingImport = false
+    /// After the first setup, open on a short summary instead of the walkthrough.
+    @State private var isManaging = false
 
     private var mode: ActionButtonCaptureMode { ActionButtonCaptureMode(rawValue: selectedMode) ?? .dictation }
     private var step: ActionButtonSetupStep { ActionButtonSetupStep(rawValue: savedStep) ?? .choose }
@@ -49,17 +51,21 @@ struct ActionButtonOnboardingView: View {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
                 }.accessibilityLabel("Close setup")
             }.padding(.horizontal, 24).padding(.top, 8)
-            HStack(spacing: 8) {
-                ForEach(visibleSteps, id: \.rawValue) { item in
-                    Capsule().fill(item.rawValue <= step.rawValue ? tint : MuesliTheme.backgroundHover).frame(height: 3)
-                }
-            }.padding(24)
-                .accessibilityLabel("Step \((visibleSteps.firstIndex(of: step) ?? 0) + 1) of \(visibleSteps.count)")
+            if isManaging {
+                Color.clear.frame(height: 24)
+            } else {
+                HStack(spacing: 8) {
+                    ForEach(visibleSteps, id: \.rawValue) { item in
+                        Capsule().fill(item.rawValue <= step.rawValue ? tint : MuesliTheme.backgroundHover).frame(height: 3)
+                    }
+                }.padding(24)
+                    .accessibilityLabel("Step \((visibleSteps.firstIndex(of: step) ?? 0) + 1) of \(visibleSteps.count)")
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         Color.clear.frame(height: 0).id("top")
-                        content
+                        if isManaging { manageContent } else { content }
                         if dynamicTypeSize.isAccessibilitySize { footer }
                     }.frame(maxWidth: 560, alignment: .leading)
                         .padding(.horizontal, 24).padding(.bottom, 24).frame(maxWidth: .infinity)
@@ -75,13 +81,16 @@ struct ActionButtonOnboardingView: View {
         .task { await refresh() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refresh() } } }
         .onAppear {
+            isManaging = setupCompleted
             #if DEBUG
             let args = ProcessInfo.processInfo.arguments
-            if args.contains("--muesli-ui-testing-action-button-onboarding") { savedStep = 0; importOpened = false; settingsOpened = false }
+            if args.contains("--muesli-ui-testing-action-button-onboarding") { savedStep = 0; importOpened = false; settingsOpened = false; isManaging = false }
             if args.contains("--muesli-ui-testing-action-button-assignment") { savedStep = 3 }
             if args.contains("--muesli-ui-testing-action-button-add") { savedStep = 2 }
             if args.contains("--muesli-ui-testing-action-button-returned") { savedStep = 3; settingsOpened = true }
             if args.contains("--muesli-ui-testing-action-button-meeting") { selectedMode = "meeting" }
+            if args.contains(where: { $0.hasPrefix("--muesli-ui-testing-action-button-") }) { isManaging = false }
+            if args.contains("--muesli-ui-testing-action-button-manage") { setupCompleted = true; isManaging = true }
             #endif
         }
     }
@@ -140,6 +149,36 @@ struct ActionButtonOnboardingView: View {
         }
     }
 
+    private var otherMode: ActionButtonCaptureMode { mode == .dictation ? .meeting : .dictation }
+
+    @ViewBuilder private var manageContent: some View {
+        heading("Action Button", "Your button is ready.",
+                mode == .dictation ? "A press starts a dictation. A second press stops it and copies your words."
+                    : "A press starts a meeting recording. A second press stops it and saves it in Meetings.")
+        shortcutCard
+        Text("Switch to").font(MuesliTheme.headline())
+        ActionButtonModeCard(mode: otherMode, selected: false) { switchMode(to: otherMode) }
+        Text("Switching takes one step: pick the other shortcut for your Action Button in iPhone Settings.")
+            .foregroundStyle(MuesliTheme.textSecondary)
+        Button("Run the full setup again") {
+            importOpened = false
+            settingsOpened = false
+            go(.choose)
+            isManaging = false
+        }.frame(minHeight: 44).foregroundStyle(tint)
+    }
+
+    /// Skip the steps already done: permissions carry over, so only the
+    /// shortcut has to be added (dictation) and assigned.
+    private func switchMode(to newMode: ActionButtonCaptureMode) {
+        selectedMode = newMode.rawValue
+        importOpened = false
+        settingsOpened = false
+        if !captureReady { go(.prepare) }
+        else { go(newMode == .dictation ? .add : .assign) }
+        isManaging = false
+    }
+
     private var shortcutCard: some View {
         HStack(spacing: 16) {
             Image("MuesliAppIcon").resizable().scaledToFit().frame(width: 44, height: 44)
@@ -153,6 +192,13 @@ struct ActionButtonOnboardingView: View {
 
     private var footer: some View {
         VStack(spacing: 10) {
+            if isManaging {
+                Button("Done") { dismiss() }
+                    .font(MuesliTheme.headline()).foregroundStyle(Color(hex: 0x101721))
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .background(tint, in: RoundedRectangle(cornerRadius: 16))
+                    .accessibilityIdentifier("actionButton.done")
+            } else {
             Button(primaryTitle) { primaryAction() }
                 .font(MuesliTheme.headline()).foregroundStyle(Color(hex: 0x101721))
                 .frame(maxWidth: .infinity, minHeight: 54)
@@ -169,6 +215,7 @@ struct ActionButtonOnboardingView: View {
                 Button("Back") { go(step == .assign && mode == .meeting ? .prepare : step.previous) }
                     .frame(minHeight: 44).foregroundStyle(MuesliTheme.textSecondary)
             }
+            }
         }.buttonStyle(.plain)
     }
 
@@ -180,8 +227,8 @@ struct ActionButtonOnboardingView: View {
             if !liveActivityReady { return "Enable Live Activities" }
             if !coordinator.selectedTranscriptionModel.isDownloaded { return "Choose a downloaded model" }
             return "Continue"
-        case .add: return openingImport ? "Opening Shortcuts…" : (importOpened ? "I added it — Continue" : "Add to Shortcuts")
-        case .assign: return settingsOpened ? "I’ve assigned it — Done" : "Open Settings"
+        case .add: return openingImport ? "Opening Shortcuts…" : (importOpened ? "I’ve added it" : "Add to Shortcuts")
+        case .assign: return settingsOpened ? "I’ve assigned it" : "Open Settings"
         }
     }
 
@@ -205,6 +252,10 @@ struct ActionButtonOnboardingView: View {
             if settingsOpened {
                 // Acknowledgement only; no recording-verification receipt is written.
                 setupCompleted = true
+                // The next visit opens the summary; a later full setup starts fresh.
+                go(.choose)
+                settingsOpened = false
+                importOpened = false
                 dismiss()
             } else { settingsOpened = true; openSettings() }
         }

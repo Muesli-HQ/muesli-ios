@@ -271,11 +271,25 @@ final class MuesliSmokeUITests: XCTestCase {
 
     func testActionButtonAssignmentFinishesWithoutRecordingTest() {
         let app = actionButtonApp(["--muesli-ui-testing-action-button-returned"])
-        let done = app.buttons["I’ve assigned it — Done"]
+        let done = app.buttons["I’ve assigned it"]
         XCTAssertTrue(done.waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["actionButton.testResult"].exists)
         done.tap()
         XCTAssertFalse(app.buttons["actionButton.openSettings"].exists)
+    }
+
+    func testConfiguredActionButtonOpensSummaryAndSwitchesInOneStep() {
+        let app = actionButtonApp(["--muesli-ui-testing-action-button-manage"])
+        let done = app.buttons["actionButton.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Your button is ready."].exists)
+        let otherMode = app.buttons["actionButton.mode.meeting"].exists
+            ? app.buttons["actionButton.mode.meeting"] : app.buttons["actionButton.mode.dictation"]
+        XCTAssertTrue(otherMode.exists)
+        otherMode.tap()
+        XCTAssertTrue(app.buttons["actionButton.openSettings"].waitForExistence(timeout: 5)
+            || app.buttons["actionButton.primaryAction"].exists)
+        XCTAssertFalse(app.buttons["actionButton.done"].exists)
     }
 
     func testActionButtonAssignmentKeepsSettingsAccessibleAtLargestTextSize() {

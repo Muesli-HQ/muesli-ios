@@ -4817,22 +4817,48 @@ final class DictationCoordinator {
             }
         }
 
+        let pipe = realtimeDictationBufferPipe
+        let streamingRecorder = try await startStreamingCapture(
+            chunksDirectory: chunksDirectory,
+            audioURL: audioURL,
+            routeStage: "realtime dictation",
+            validateStartup: validateStartup
+        ) { [weak self] recorder in
+            recorder.onRecordingFailure = { [weak self] failure in
+                Task { @MainActor in self?.handleVoiceNoteWriterFailure(failure) }
+            }
+            if let pipe {
+                recorder.onAudioBuffer = { [pipe] buffer in pipe.append(buffer) }
+            }
+        }
+        realtimeDictationRecorder = streamingRecorder
+        realtimeDictationChunksDirectory = chunksDirectory
+        isRealtimeDictationSessionActive = enablesRealtimeTranscription
+    }
+
+    /// Starts microphone capture for dictation and meetings alike. Both are
+    /// started from a backgrounded Action Button intent, so they share the
+    /// engine retry and wait until the microphone delivers samples.
+    private func startStreamingCapture(
+        chunksDirectory: URL,
+        audioURL: URL,
+        routeStage: String,
+        validateStartup: () throws -> Void,
+        configure: (StreamingMeetingRecorder) -> Void
+    ) async throws -> StreamingMeetingRecorder {
         var startupAttempt = 0
         var candidate: StreamingMeetingRecorder?
         try await AudioEngineStartupRecovery.run(validate: validateStartup) {
             startupAttempt += 1
-            KeyboardDiagnosticsLog.record("recording.engineAttempt", ["attempt": String(startupAttempt)])
+            KeyboardDiagnosticsLog.record("recording.engineAttempt", [
+                "attempt": String(startupAttempt), "stage": routeStage
+            ])
             let fresh = StreamingMeetingRecorder()
             candidate = fresh
-            fresh.onRecordingFailure = { [weak self] failure in
-                Task { @MainActor in self?.handleVoiceNoteWriterFailure(failure) }
-            }
-            if let pipe = realtimeDictationBufferPipe {
-                fresh.onAudioBuffer = { [pipe] buffer in pipe.append(buffer) }
-            }
+            configure(fresh)
             // Retries happen only after a cleanup that kept the session active.
             try fresh.start(chunksDirectory: chunksDirectory, retainedAudioURL: audioURL,
-                            routeStage: "realtime dictation",
+                            routeStage: routeStage,
                             reusingActiveSession: startupAttempt > 1)
         } hasReceivedAudio: {
             candidate?.hasReceivedAudio == true
@@ -4841,7 +4867,7 @@ final class DictationCoordinator {
             candidate = nil
         }
         guard let streamingRecorder = candidate else { throw CancellationError() }
-        // Silence still produces buffers. Do not claim Listening until capture works.
+        // Silence still produces buffers. Do not claim capture until it works.
         do {
             let deadline = ContinuousClock.now.advanced(by: .seconds(1))
             while !streamingRecorder.hasReceivedAudio {
@@ -4857,10 +4883,8 @@ final class DictationCoordinator {
             streamingRecorder.cancel()
             throw error
         }
-        KeyboardDiagnosticsLog.record("recording.inputReady")
-        realtimeDictationRecorder = streamingRecorder
-        realtimeDictationChunksDirectory = chunksDirectory
-        isRealtimeDictationSessionActive = enablesRealtimeTranscription
+        KeyboardDiagnosticsLog.record("recording.inputReady", ["stage": routeStage])
+        return streamingRecorder
     }
 
     private func updateRealtimeDictationPartial(_ partial: String) {
@@ -5908,7 +5932,11 @@ final class DictationCoordinator {
               statusText != "Transcribing",
               !isRemovingTranscriptionModel
         else { return nil }
-        MuesliHaptics.dictationStart()
+        // A backgrounded Action Button start must not fire a haptic right
+        // before activating the microphone; Action Button dictation never does.
+        if UIApplication.shared.applicationState == .active {
+            MuesliHaptics.dictationStart()
+        }
         activeMeetingTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Untitled Meeting"
             : title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5996,57 +6024,40 @@ final class DictationCoordinator {
             // ~4 s on picophone, past the window in which a backgrounded Action
             // Button intent may start audio ('!pla'). The VAD ignores samples
             // until it starts, so nothing it needs is lost.
-            // Apple asks an AudioRecordingIntent to start its Live Activity
-            // before recording. It takes ~50 ms, unlike the VAD model load.
-            if requiresLiveActivity {
-                let started = await liveActivityController.start(
-                    session: session, requestID: nil, phase: "Preparing", detail: "Preparing a meeting recording"
-                )
-                guard started else {
-                    throw ActionButtonCaptureError.unavailable("Enable Live Activities for meetings in Muesli and iOS Settings, then try again.")
-                }
-                try ensureMeetingLifecycleActive(sessionID: session.id)
-            }
-
+            // Same order as an Action Button dictation: microphone first, then
+            // the Live Activity, then meeting-only work (VAD) once audio flows.
             let vadSlot = StreamingVadControllerSlot()
             let meetingSessionID = session.id
-            // The first engine start after activation can fail with 'what'
-            // while iOS settles the route. Retry on the same active session,
-            // as dictation does; a background app cannot reactivate it.
-            var startupAttempt = 0
-            var candidate: StreamingMeetingRecorder?
-            try await AudioEngineStartupRecovery.run(validate: {
-                try self.ensureMeetingLifecycleActive(sessionID: meetingSessionID)
-            }) {
-                startupAttempt += 1
-                let fresh = StreamingMeetingRecorder()
-                candidate = fresh
-                fresh.onRecordingFailure = { [weak self] failure in
+            let streamingRecorder = try await startStreamingCapture(
+                chunksDirectory: chunksDirectory,
+                audioURL: audioURL,
+                routeStage: "meeting recording",
+                validateStartup: { try self.ensureMeetingLifecycleActive(sessionID: meetingSessionID) }
+            ) { [weak self, vadSlot, meetingVadQueue] recorder in
+                recorder.onRecordingFailure = { [weak self] failure in
                     Task { @MainActor in
                         self?.handleMeetingRecordingWriterFailure(failure)
                     }
                 }
-                fresh.onAudioSamples = { [vadSlot, meetingVadQueue] samples in
+                recorder.onAudioSamples = { [vadSlot, meetingVadQueue] samples in
                     meetingVadQueue.async {
                         vadSlot.controller?.processAudio(samples)
                     }
                 }
-                try fresh.start(
-                    chunksDirectory: chunksDirectory,
-                    retainedAudioURL: audioURL,
-                    routeStage: "meeting recording",
-                    reusingActiveSession: startupAttempt > 1
-                )
-            } hasReceivedAudio: {
-                candidate?.hasReceivedAudio == true
-            } cleanup: { willRetry in
-                candidate?.cancel(deactivatingSession: !willRetry)
-                candidate = nil
             }
-            guard let streamingRecorder = candidate else { throw CancellationError() }
-            KeyboardDiagnosticsLog.record("meeting.audioStarted", ["attempt": String(startupAttempt)])
+            KeyboardDiagnosticsLog.record("meeting.audioStarted")
             let vadController: StreamingVadController
             do {
+                if requiresLiveActivity {
+                    let started = await liveActivityController.start(
+                        session: session, requestID: nil, phase: "Preparing", detail: "Preparing a meeting recording"
+                    )
+                    guard started else {
+                        throw ActionButtonCaptureError.unavailable("Enable Live Activities for meetings in Muesli and iOS Settings, then try again.")
+                    }
+                    try ensureMeetingLifecycleActive(sessionID: session.id)
+                }
+
                 let vadManager = try await VadManager()
                 try ensureMeetingLifecycleActive(sessionID: session.id)
                 vadController = StreamingVadController(vadManager: vadManager)

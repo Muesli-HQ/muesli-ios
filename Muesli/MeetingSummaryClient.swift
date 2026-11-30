@@ -27,15 +27,17 @@ enum MeetingSummaryClient {
     private static let maxOutputTokens = 16_384
     private static let keychain = KeychainStore(service: "\(MuesliAppConstants.bundleIdentifier).summary")
 
-    private static let baseSummaryInstructions = """
+    static let baseSummaryInstructions = """
     You are a meeting notes assistant. Given a raw meeting transcript, produce concise, professional markdown notes.
     Do not invent facts. Prefer concrete takeaways over filler. Capture owners only when they are actually mentioned.
     If a requested section has no content, write "None noted."
+    Write the notes in the same language as the transcript. If it mixes languages, use the main one.
     """
 
-    private static let titleInstructions = """
+    static let titleInstructions = """
     Generate a short, descriptive meeting title (3-7 words) from this transcript.
     Return only the title text, with no quotes, prefix, or explanation.
+    Write the title in the same language as the transcript.
     """
 
     static func storedAPIKey(for backend: MeetingSummaryBackend) -> String {

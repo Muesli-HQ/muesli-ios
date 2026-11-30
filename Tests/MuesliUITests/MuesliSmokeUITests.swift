@@ -208,9 +208,12 @@ final class MuesliSmokeUITests: XCTestCase {
         // Verify navigation into the actual setup screen instead of assuming
         // which step another test (or the user) previously left open.
         XCTAssertTrue(app.buttons["Close setup"].waitForExistence(timeout: 5))
+        // A finished setup opens the summary instead of a setup step.
         let primary = app.buttons["actionButton.primaryAction"]
         let assignment = app.buttons["actionButton.openSettings"]
-        XCTAssertTrue(primary.waitForExistence(timeout: 3) || assignment.waitForExistence(timeout: 3))
+        let summary = app.buttons["actionButton.done"]
+        XCTAssertTrue(primary.waitForExistence(timeout: 3) || assignment.waitForExistence(timeout: 3)
+            || summary.waitForExistence(timeout: 3))
         captureActionButton(app, name: "Action Button opened from Settings")
     }
 

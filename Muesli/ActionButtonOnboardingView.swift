@@ -161,6 +161,7 @@ struct ActionButtonOnboardingView: View {
         Text("Switching takes one step: pick the other shortcut for your Action Button in iPhone Settings.")
             .foregroundStyle(MuesliTheme.textSecondary)
         Button("Run the full setup again") {
+            setupCompleted = false
             importOpened = false
             settingsOpened = false
             go(.choose)
@@ -171,6 +172,8 @@ struct ActionButtonOnboardingView: View {
     /// Skip the steps already done: permissions carry over, so only the
     /// shortcut has to be added (dictation) and assigned.
     private func switchMode(to newMode: ActionButtonCaptureMode) {
+        // Not done until the new shortcut is assigned; reopening resumes the steps.
+        setupCompleted = false
         selectedMode = newMode.rawValue
         importOpened = false
         settingsOpened = false

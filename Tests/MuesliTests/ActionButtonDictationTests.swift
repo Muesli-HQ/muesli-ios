@@ -95,6 +95,25 @@ final class ActionButtonDictationTests: XCTestCase {
             underlying: NSError(domain: "com.apple.coreaudio.avfaudio", code: 2003329396))))
     }
 
+    func testCancellationDuringRetryWaitReleasesTheRetainedSession() async {
+        var released = 0
+        do {
+            try await AudioEngineStartupRecovery.run(validate: {}) {
+                throw self.transientEngineError
+            } hasReceivedAudio: { false } cleanup: { willRetry in
+                XCTAssertTrue(willRetry)
+            } wait: { _ in
+                throw CancellationError()
+            } releaseRetainedSession: {
+                released += 1
+            }
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertEqual(released, 1)
+    }
+
     func testStartupRetriesAreBoundedAndExcludeAudioAlreadyReceived() async {
         for received in [false, true] {
             var attempts = 0

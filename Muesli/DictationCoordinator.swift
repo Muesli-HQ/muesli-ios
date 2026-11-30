@@ -6048,18 +6048,6 @@ final class DictationCoordinator {
             KeyboardDiagnosticsLog.record("meeting.audioStarted")
             let vadController: StreamingVadController
             do {
-                if requiresLiveActivity {
-                    // The microphone is already capturing, so show Recording
-                    // (timer, waveform, Stop) right away, as dictation does.
-                    let started = await liveActivityController.start(
-                        session: session, requestID: nil, phase: "Recording", detail: "Meeting recording in progress"
-                    )
-                    guard started else {
-                        throw ActionButtonCaptureError.unavailable("Enable Live Activities for meetings in Muesli and iOS Settings, then try again.")
-                    }
-                    try ensureMeetingLifecycleActive(sessionID: session.id)
-                }
-
                 let vadManager = try await VadManager()
                 try ensureMeetingLifecycleActive(sessionID: session.id)
                 vadController = StreamingVadController(vadManager: vadManager)
@@ -6070,6 +6058,19 @@ final class DictationCoordinator {
                 }
                 vadSlot.controller = vadController
                 KeyboardDiagnosticsLog.record("meeting.vadReady")
+
+                // Show Recording (timer, waveform, Stop) only once the meeting
+                // can be stopped and saved. A Stop during the VAD load (up to
+                // ~4 s cold) would cancel startup and discard the audio.
+                if requiresLiveActivity {
+                    let started = await liveActivityController.start(
+                        session: session, requestID: nil, phase: "Recording", detail: "Meeting recording in progress"
+                    )
+                    guard started else {
+                        throw ActionButtonCaptureError.unavailable("Enable Live Activities for meetings in Muesli and iOS Settings, then try again.")
+                    }
+                    try ensureMeetingLifecycleActive(sessionID: session.id)
+                }
             } catch {
                 vadSlot.controller?.stop()
                 streamingRecorder.cancel()

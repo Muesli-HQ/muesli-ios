@@ -255,7 +255,9 @@ enum AudioEngineStartupRecovery {
         // `willRetry` keeps the audio session active between attempts. A
         // background app may not reactivate audio once it lets go of it ('!pla').
         cleanup: (_ willRetry: Bool) -> Void,
-        wait: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        wait: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        // Releases the session a retry kept active if startup ends before the next attempt.
+        releaseRetainedSession: () -> Void = { AudioInputRouteManager.deactivate() }
     ) async throws {
         // At most three attempts under the original request and intent assertion.
         for attempt in 1...3 {
@@ -268,9 +270,14 @@ enum AudioEngineStartupRecovery {
                 let retry = attempt < 3 && !hasReceivedAudio() && isRetryable(error)
                 cleanup(retry)
                 guard retry else { throw error }
-                try validate()
-                KeyboardDiagnosticsLog.record("recording.startRetry", ["attempt": String(attempt + 1)])
-                try await wait(.milliseconds(attempt * 250))
+                do {
+                    try validate()
+                    KeyboardDiagnosticsLog.record("recording.startRetry", ["attempt": String(attempt + 1)])
+                    try await wait(.milliseconds(attempt * 250))
+                } catch {
+                    releaseRetainedSession()
+                    throw error
+                }
             }
         }
     }

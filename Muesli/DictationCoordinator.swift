@@ -7761,12 +7761,16 @@ final class DictationCoordinator {
         if coalescingUnchanged, !keyboardRuntimeStatusPublishPolicy.shouldPublish(status, now: now) {
             return
         }
-        keyboardRuntimeStatusPublishPolicy.notePublished(status, now: now)
-
         // Lifecycle writes stay ordered behind any queued waveform samples so a
         // stale recording level cannot overwrite a later terminal phase.
-        keyboardRuntimeStatusQueue.sync {
-            try? store.saveKeyboardRuntimeStatus(status)
+        let saved = keyboardRuntimeStatusQueue.sync {
+            (try? store.saveKeyboardRuntimeStatus(status)) != nil
+        }
+        // Only a status that reached the database counts, so a failed write is retried on the next buffer.
+        if saved {
+            keyboardRuntimeStatusPublishPolicy.notePublished(status, now: now)
+        } else {
+            keyboardRuntimeStatusPublishPolicy.invalidate()
         }
     }
 

@@ -243,7 +243,7 @@ enum ActionButtonCaptureStartup {
 enum AudioEngineStartupRecovery {
     nonisolated static func isRetryable(_ error: Error) -> Bool {
         guard case AudioRecorder.RecordingError.recorderSetupFailed(let stage, let underlying) = error,
-              stage == "realtime dictation (audio engine)" else { return false }
+              stage.hasSuffix("(audio engine)") else { return false }
         let error = underlying as NSError
         return error.domain == "com.apple.coreaudio.avfaudio" && error.code == 2003329396
     }

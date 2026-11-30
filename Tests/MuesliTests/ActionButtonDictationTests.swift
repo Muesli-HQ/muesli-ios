@@ -86,6 +86,10 @@ final class ActionButtonDictationTests: XCTestCase {
 
     func testRetryableEngineFailureIsRecognizedFromTheRecorderError() {
         XCTAssertTrue(AudioEngineStartupRecovery.isRetryable(transientEngineError))
+        // Action Button meetings hit the same first-start failure on picophone.
+        XCTAssertTrue(AudioEngineStartupRecovery.isRetryable(AudioRecorder.RecordingError.recorderSetupFailed(
+            stage: "meeting recording (audio engine)",
+            underlying: NSError(domain: "com.apple.coreaudio.avfaudio", code: 2003329396))))
         XCTAssertFalse(AudioEngineStartupRecovery.isRetryable(AudioRecorder.RecordingError.recorderSetupFailed(
             stage: "realtime dictation (input tap)",
             underlying: NSError(domain: "com.apple.coreaudio.avfaudio", code: 2003329396))))

@@ -50,7 +50,9 @@ actor MuesliLiveActivityController {
             requestID: requestID?.uuidString,
             kind: session.kind.title,
             offersStopControl: session.kind.liveActivityOffersStopControl,
-            showsDictationWaveform: session.kind != .meeting && ActionButtonCaptureSource.isActionButton(session.source)
+            // Action Button captures run with Muesli in the background, so the
+            // Island is the only sign the mic is on. Meetings get it too.
+            showsDictationWaveform: ActionButtonCaptureSource.isActionButton(session.source)
         )
         let content = ActivityContent(
             state: contentState(phase: phase, detail: detail, session: session),

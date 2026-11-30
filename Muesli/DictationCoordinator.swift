@@ -5989,26 +5989,42 @@ final class DictationCoordinator {
             // Button intent may start audio ('!pla'). The VAD ignores samples
             // until it starts, so nothing it needs is lost.
             let vadSlot = StreamingVadControllerSlot()
-            let streamingRecorder = StreamingMeetingRecorder()
-            streamingRecorder.onRecordingFailure = { [weak self] failure in
-                Task { @MainActor in
-                    self?.handleMeetingRecordingWriterFailure(failure)
+            let meetingSessionID = session.id
+            // The first engine start after activation can fail with 'what'
+            // while iOS settles the route. Retry on the same active session,
+            // as dictation does; a background app cannot reactivate it.
+            var startupAttempt = 0
+            var candidate: StreamingMeetingRecorder?
+            try await AudioEngineStartupRecovery.run(validate: {
+                try self.ensureMeetingLifecycleActive(sessionID: meetingSessionID)
+            }) {
+                startupAttempt += 1
+                let fresh = StreamingMeetingRecorder()
+                candidate = fresh
+                fresh.onRecordingFailure = { [weak self] failure in
+                    Task { @MainActor in
+                        self?.handleMeetingRecordingWriterFailure(failure)
+                    }
                 }
-            }
-            streamingRecorder.onAudioSamples = { [vadSlot, meetingVadQueue] samples in
-                meetingVadQueue.async {
-                    vadSlot.controller?.processAudio(samples)
+                fresh.onAudioSamples = { [vadSlot, meetingVadQueue] samples in
+                    meetingVadQueue.async {
+                        vadSlot.controller?.processAudio(samples)
+                    }
                 }
+                try fresh.start(
+                    chunksDirectory: chunksDirectory,
+                    retainedAudioURL: audioURL,
+                    routeStage: "meeting recording",
+                    reusingActiveSession: startupAttempt > 1
+                )
+            } hasReceivedAudio: {
+                candidate?.hasReceivedAudio == true
+            } cleanup: { willRetry in
+                candidate?.cancel(deactivatingSession: !willRetry)
+                candidate = nil
             }
-
-            try ensureMeetingLifecycleActive(sessionID: session.id)
-
-            try streamingRecorder.start(
-                chunksDirectory: chunksDirectory,
-                retainedAudioURL: audioURL,
-                routeStage: "meeting recording"
-            )
-            KeyboardDiagnosticsLog.record("meeting.audioStarted")
+            guard let streamingRecorder = candidate else { throw CancellationError() }
+            KeyboardDiagnosticsLog.record("meeting.audioStarted", ["attempt": String(startupAttempt)])
             let vadController: StreamingVadController
             do {
                 if requiresLiveActivity {
@@ -7337,7 +7353,11 @@ final class DictationCoordinator {
                 Double(self?.meetingRecorder?.currentPower() ?? -160)
             },
             update: { [weak self] level in
-                self?.inputLevel = level
+                guard let self else { return }
+                self.inputLevel = level
+                if let sessionID = self.activeMeetingSessionID {
+                    self.publishLiveActivityWaveform(level, sessionID: sessionID)
+                }
             }
         )
     }
@@ -7453,10 +7473,9 @@ final class DictationCoordinator {
     #endif
 
     private func publishLiveActivityWaveform(_ level: Double, sessionID: UUID) {
-        guard isRecording,
+        guard isRecording || isMeetingRecording,
               let session = activeSession,
               session.id == sessionID,
-              session.kind != .meeting,
               (ActionButtonCaptureSource.isActionButton(session.source)
                 || (session.kind == .keyboardDictation && keyboardSessionKeeper.isRecordingSegment
                     && keyboardMicActivity.hasActivity(sessionID: keyboardMicSession.id))),

@@ -19,7 +19,7 @@ struct MuesliRecordingLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     LiveActivityStatusRow(
                         title: context.state.phase,
-                        subtitle: context.state.copyURL == nil ? "muesli" : "Saved on this iPhone",
+                        subtitle: statusSubtitle(state: context.state, kind: context.attributes.kind),
                         isRecording: context.state.isCapturingAudio && context.attributes.showsDictationWaveform == true,
                         samples: context.state.waveform
                     ) {
@@ -100,7 +100,7 @@ private struct LockScreenLiveActivityView: View {
         if showsWaveform {
             LiveActivityStatusRow(
                 title: state.phase,
-                subtitle: state.copyURL == nil ? "muesli" : "Saved on this iPhone",
+                subtitle: statusSubtitle(state: state, kind: kind),
                 isRecording: state.isCapturingAudio,
                 samples: state.waveform
             ) {
@@ -278,6 +278,11 @@ private enum LiveActivityTypography {
     static let wordmark = Font.system(.callout, design: .default, weight: .semibold)
     static let body = Font.system(.subheadline, design: .default, weight: .regular)
     static let caption = Font.system(.caption, design: .default, weight: .regular)
+}
+
+private func statusSubtitle(state: MuesliLiveActivityAttributes.ContentState, kind: String) -> String {
+    if state.copyURL != nil { return "Saved on this iPhone" }
+    return kind == MuesliLiveActivityAttributes.meetingKind ? "Meeting note · muesli" : "muesli"
 }
 
 private func color(for accent: String) -> Color {

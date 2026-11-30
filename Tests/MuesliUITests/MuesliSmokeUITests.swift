@@ -278,6 +278,15 @@ final class MuesliSmokeUITests: XCTestCase {
         XCTAssertFalse(app.buttons["actionButton.openSettings"].exists)
     }
 
+    func testActionButtonPrimaryButtonIsTappableOutsideItsTitle() {
+        let app = actionButtonApp()
+        let primary = app.buttons["actionButton.primaryAction"]
+        XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        // Near the right edge, well clear of the centred title.
+        primary.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+        XCTAssertTrue(app.staticTexts["BEFORE YOU BEGIN"].waitForExistence(timeout: 5))
+    }
+
     func testConfiguredActionButtonOpensSummaryAndSwitchesInOneStep() {
         let app = actionButtonApp(["--muesli-ui-testing-action-button-manage"])
         let done = app.buttons["actionButton.done"]

@@ -122,7 +122,7 @@ struct ActionButtonOnboardingView: View {
                     if settings.authorizationStatus == .denied { openSettings() }
                     else { _ = try? await center.requestAuthorization(options: [.alert]) }
                     await refresh()
-                }}.frame(minHeight: 44).foregroundStyle(tint)
+                }}.buttonStyle(ActionButtonTextStyle(color: tint, alignment: .leading))
             }
         case .add:
             heading("Add to Shortcuts", "One small addition.\nReady every day.", "Apple’s Shortcuts app connects your Action Button to Muesli.")
@@ -144,7 +144,7 @@ struct ActionButtonOnboardingView: View {
             Text("Return here when you’ve selected it. This replaces the button’s current assignment.")
                 .foregroundStyle(MuesliTheme.textSecondary)
             if mode == .dictation {
-                Button("Can’t find it? Add the shortcut again") { go(.add) }.frame(minHeight: 44).foregroundStyle(tint)
+                Button("Can’t find it? Add the shortcut again") { go(.add) }.buttonStyle(ActionButtonTextStyle(color: tint, alignment: .leading))
             }
         }
     }
@@ -165,7 +165,7 @@ struct ActionButtonOnboardingView: View {
             settingsOpened = false
             go(.choose)
             isManaging = false
-        }.frame(minHeight: 44).foregroundStyle(tint)
+        }.buttonStyle(ActionButtonTextStyle(color: tint, alignment: .leading))
     }
 
     /// Skip the steps already done: permissions carry over, so only the
@@ -194,26 +194,22 @@ struct ActionButtonOnboardingView: View {
         VStack(spacing: 10) {
             if isManaging {
                 Button("Done") { dismiss() }
-                    .font(MuesliTheme.headline()).foregroundStyle(Color(hex: 0x101721))
-                    .frame(maxWidth: .infinity, minHeight: 54)
-                    .background(tint, in: RoundedRectangle(cornerRadius: 16))
+                    .buttonStyle(ActionButtonFilledStyle(tint: tint))
                     .accessibilityIdentifier("actionButton.done")
             } else {
             Button(primaryTitle) { primaryAction() }
-                .font(MuesliTheme.headline()).foregroundStyle(Color(hex: 0x101721))
-                .frame(maxWidth: .infinity, minHeight: 54)
-                .background(tint, in: RoundedRectangle(cornerRadius: 16))
+                .buttonStyle(ActionButtonFilledStyle(tint: tint))
                 .disabled(openingImport || (step == .add && shortcutURL == nil))
                 .accessibilityIdentifier(step == .assign ? "actionButton.openSettings" : "actionButton.primaryAction")
             if step == .add && importOpened {
-                Button("Add to Shortcuts again") { openShortcutImport() }.frame(minHeight: 44).foregroundStyle(tint)
+                Button("Add to Shortcuts again") { openShortcutImport() }.buttonStyle(ActionButtonTextStyle(color: tint))
             }
             if step == .assign && settingsOpened {
-                Button("Open Settings again") { openSettings() }.frame(minHeight: 44).foregroundStyle(tint)
+                Button("Open Settings again") { openSettings() }.buttonStyle(ActionButtonTextStyle(color: tint))
             }
             if step != .choose {
                 Button("Back") { go(step == .assign && mode == .meeting ? .prepare : step.previous) }
-                    .frame(minHeight: 44).foregroundStyle(MuesliTheme.textSecondary)
+                    .buttonStyle(ActionButtonTextStyle(color: MuesliTheme.textSecondary))
             }
             }
         }.buttonStyle(.plain)
@@ -292,6 +288,35 @@ struct ActionButtonOnboardingView: View {
                 Text(detail).foregroundStyle(MuesliTheme.textSecondary)
             }
         }
+    }
+}
+
+/// The whole pill is tappable, not only its title.
+private struct ActionButtonFilledStyle: ButtonStyle {
+    let tint: Color
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(MuesliTheme.headline()).foregroundStyle(Color(hex: 0x101721))
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(tint.opacity(isEnabled ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
+/// Text actions get a full-width, 44 pt tap target.
+private struct ActionButtonTextStyle: ButtonStyle {
+    let color: Color
+    var alignment: Alignment = .center
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: alignment)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
 

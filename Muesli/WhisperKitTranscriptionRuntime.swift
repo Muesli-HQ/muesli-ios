@@ -62,12 +62,23 @@ actor WhisperKitTranscriptionRuntime {
             throw WhisperKitRuntimeError.notLoaded
         }
         try Task.checkCancellation()
-        let results = try await whisperKit.transcribe(audioPath: audioURL.path)
+        let results = try await whisperKit.transcribe(
+            audioPath: audioURL.path,
+            decodeOptions: Self.decodingOptions(isMultilingual: whisperKit.modelVariant.isMultilingual)
+        )
         try Task.checkCancellation()
         return results
             .map(\.text)
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// WhisperKit's defaults turn language detection off (it follows
+    /// `!usePrefillPrompt`) and then decode as English, so German speech came
+    /// back as English text (issue #32). Multilingual models detect the spoken
+    /// language; English-only models keep the default.
+    static func decodingOptions(isMultilingual: Bool) -> DecodingOptions? {
+        isMultilingual ? DecodingOptions(task: .transcribe, detectLanguage: true) : nil
     }
 
     func unload() async {

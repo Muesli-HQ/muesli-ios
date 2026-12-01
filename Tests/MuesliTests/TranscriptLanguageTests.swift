@@ -18,5 +18,8 @@ final class TranscriptLanguageTests: XCTestCase {
     func testSummaryAndTitleFollowTheTranscriptLanguage() {
         XCTAssertTrue(MeetingSummaryClient.baseSummaryInstructions.contains("same language as the transcript"))
         XCTAssertTrue(MeetingSummaryClient.titleInstructions.contains("same language as the transcript"))
+        // Headings and the empty-section placeholder must not stay English.
+        XCTAssertTrue(MeetingSummaryClient.baseSummaryInstructions.contains("translate them"))
+        XCTAssertTrue(MeetingSummaryClient.baseSummaryInstructions.contains("\"None noted.\" in that language"))
     }
 }

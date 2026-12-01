@@ -30,8 +30,9 @@ enum MeetingSummaryClient {
     static let baseSummaryInstructions = """
     You are a meeting notes assistant. Given a raw meeting transcript, produce concise, professional markdown notes.
     Do not invent facts. Prefer concrete takeaways over filler. Capture owners only when they are actually mentioned.
-    If a requested section has no content, write "None noted."
     Write the notes in the same language as the transcript. If it mixes languages, use the main one.
+    This includes the template's section headings: translate them, keeping their order and markdown.
+    If a requested section has no content, write "None noted." in that language.
     """
 
     static let titleInstructions = """

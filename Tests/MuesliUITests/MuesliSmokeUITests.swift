@@ -94,6 +94,34 @@ final class MuesliSmokeUITests: XCTestCase {
         XCTAssertTrue(startNotepad.isEnabled)
     }
 
+    func testOnboardingModelSelectionDuringDownload() async throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--muesli-ui-testing", "--muesli-ui-testing-model-progress",
+                               "-muesli.onboarding.currentStep", "3"]
+        app.launch()
+        let picker = app.buttons["transcriptionModel.picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Downloading Parakeet Compact"]
+            .waitForExistence(timeout: 5))
+        picker.tap()
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let target = list.buttons["Whisper Large Turbo"]
+        for _ in 0..<4 where !target.isHittable {
+            list.swipeUp()
+        }
+        // Leave the scrolled list open across several progress callbacks.
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertTrue(target.isHittable)
+        target.tap()
+        let selectedDownload = app.staticTexts["Downloading Whisper Turbo"]
+        XCTAssertTrue(selectedDownload.waitForExistence(timeout: 5))
+        picker.tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(picker.isHittable)
+        XCTAssertTrue(selectedDownload.exists)
+    }
+
     func testSavedKeyboardVerificationSurvivesRelaunchAndCanBeReset() {
         let app = XCUIApplication()
         app.launchArguments = [

@@ -549,6 +549,7 @@ struct OnboardingView: View {
             TranscriptionModelSelector(
                 selection: $coordinator.selectedTranscriptionModel,
                 downloadedModels: coordinator.downloadedTranscriptionModels,
+                presentsModelList: true,
                 preparation: coordinator.modelPreparation,
                 onSelect: { model in
                     coordinator.selectTranscriptionModel(model)

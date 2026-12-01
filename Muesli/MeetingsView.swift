@@ -229,14 +229,15 @@ struct MeetingsView: View {
                         )
                         .font(MuesliTheme.headline())
                         .frame(maxWidth: .infinity)
-                        .frame(height: 44)
+                        .frame(height: 48)
                         .foregroundStyle(meetingPrimaryButtonTextColor)
-                        .background(meetingPrimaryButtonBackground)
-                        .overlay(meetingPrimaryButtonBorder)
-                        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                        .muesliProminentGlass(
+                            RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                            tint: coordinator.hasMeetingRecordingInProgress ? MuesliTheme.destructive : statusColor
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MuesliPressableButtonStyle())
                     .disabled(isPrimaryMeetingActionDisabled)
                     .sensoryFeedback(.impact, trigger: coordinator.hasMeetingRecordingInProgress)
                     .accessibilityIdentifier("meetings.primaryButton")
@@ -501,16 +502,6 @@ struct MeetingsView: View {
 
     private var meetingPrimaryButtonTextColor: Color {
         .white
-    }
-
-    private var meetingPrimaryButtonBackground: some View {
-        RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous)
-            .fill(coordinator.hasMeetingRecordingInProgress ? MuesliTheme.destructive : statusColor)
-    }
-
-    private var meetingPrimaryButtonBorder: some View {
-        RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous)
-            .strokeBorder(.clear, lineWidth: 1)
     }
 
     private var isPrimaryMeetingActionDisabled: Bool {

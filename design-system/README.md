@@ -31,7 +31,13 @@ The Mac PR is still in review; this is not a claim of final cross-platform parit
   accent buttons use dark ink in dark appearance and white in light appearance.
   Stop states retain their semantic color.
 - Keep native focus/selection, accessibility labels and app identity unchanged.
-  No new decorative animation; pressed feedback uses opacity.
+- Liquid Glass (iOS 26, material fallback before): only controls that float
+  above content use glass, such as the tab bar, round icon buttons and the
+  record / Start Meeting buttons. Content cards stay opaque for text contrast.
+- Motion: pressed controls spring slightly (`MuesliPressableButtonStyle`), the
+  tab selection slides between tabs, stats roll with numeric transitions, and
+  the record button morphs into Discard/Stop. The voice-note history list stays
+  unanimated so sync updates don't make rows jump.
 
 ## Follow-up audit areas
 

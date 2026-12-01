@@ -1828,7 +1828,12 @@ final class DictationCoordinator {
             detail: "UI testing"
         )
 
-        if ProcessInfo.processInfo.arguments.contains("--muesli-ui-testing-search-audio") {
+        if ProcessInfo.processInfo.arguments.contains("--muesli-ui-testing-model-progress") {
+            hasCompletedOnboarding = false
+            uiTestDownloadedModels = []
+            refreshDownloadedModels()
+            modelPreparation = ModelPreparationState()
+        } else if ProcessInfo.processInfo.arguments.contains("--muesli-ui-testing-search-audio") {
             let request = UUID()
             let session = RecordingSession(requestID: request, kind: .quickDictation, title: "Field recording",
                                            phase: .completed, audioFileName: "fixture.wav", keepsAudioRecording: true,
@@ -4416,6 +4421,19 @@ final class DictationCoordinator {
             status: model.isDownloaded ? "Loading model into memory..." : "Checking model files...",
             detail: model.shortName
         )
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--muesli-ui-testing-model-progress") {
+            // Exercise the picker during a transfer without downloading a model in UI tests.
+            modelPreparationTask = Task {
+                for percent in 1...100 {
+                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                    modelBackgroundDownloadDidUpdate(model: model, progress: Double(percent) / 100,
+                                                     detail: "\(percent)% downloaded", transfer: nil)
+                }
+            }
+            return
+        }
+        #endif
         AppTelemetry.signal(
             "model_prepare_started",
             parameters: [

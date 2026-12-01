@@ -5,6 +5,8 @@ struct TranscriptionModelSelector: View {
     var downloadedModels: Set<LocalTranscriptionModel>
     var showsHeader = true
     var compact = false
+    var presentsModelList = false
+    @State private var isModelListPresented = false
     var preparation: ModelPreparationState? = nil
     var onSelect: ((LocalTranscriptionModel) -> Void)? = nil
 
@@ -32,70 +34,26 @@ struct TranscriptionModelSelector: View {
                 }
             }
 
-            Menu {
-                ForEach(LocalTranscriptionModelFamily.allCases.filter { !$0.models.isEmpty }) { family in
-                    Section(family.title) {
-                        ForEach(family.models) { model in
-                            Button {
-                                withAnimation(.snappy(duration: 0.18)) {
-                                    if let onSelect {
-                                        onSelect(model)
-                                    } else {
-                                        selection = model
+            if presentsModelList {
+                Button { isModelListPresented = true } label: { pickerLabel }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("transcriptionModel.picker")
+                    .sheet(isPresented: $isModelListPresented) {
+                        NavigationStack {
+                            List { modelRows }
+                                .navigationTitle("Choose model")
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar {
+                                    ToolbarItem(placement: .cancellationAction) {
+                                        Button("Cancel") { isModelListPresented = false }
                                     }
                                 }
-                            } label: {
-                                Label(
-                                    model.displayName,
-                                    systemImage: catalogState(for: model).icon
-                                )
-                            }
-                            .accessibilityValue(catalogState(for: model).menuLabel)
                         }
                     }
-                }
-            } label: {
-                HStack(alignment: .center, spacing: MuesliTheme.spacing12) {
-                    TranscriptionModelLogo(model: selection)
-                        .overlay(alignment: .bottomTrailing) {
-                            Image(systemName: catalogState(for: selection).icon)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(catalogState(for: selection).tint)
-                                .background(Circle().fill(MuesliTheme.backgroundBase))
-                                .offset(x: 4, y: 4)
-                        }
-
-                    VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-                        if !compact { Text(preparation?.isReady == true && downloadedModels.contains(selection) ? "Active model" : "Selected model")
-                            .font(MuesliTheme.captionMedium())
-                            .foregroundStyle(MuesliTheme.textSecondary) }
-                        Text(selection.displayName)
-                            .font(.system(.subheadline, design: .rounded, weight: .semibold))
-                            .foregroundStyle(MuesliTheme.textPrimary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.82)
-                        if !compact { Text(selection == .appleSpeech ? (preparation?.isReady == true ? "Ready on this iPhone" : "Language setup managed by iOS") : catalogState(for: selection).statusLabel)
-                            .font(MuesliTheme.captionMedium())
-                            .foregroundStyle(catalogState(for: selection).tint) }
-                    }
-
-                    Spacer(minLength: MuesliTheme.spacing8)
-
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(MuesliTheme.accent)
-                }
-                .padding(MuesliTheme.spacing12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(MuesliTheme.accent.opacity(0.10))
-                .muesliGlassSurface(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.accent, isInteractive: true)
-                .overlay(
-                    RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous)
-                        .strokeBorder(MuesliTheme.accent.opacity(0.34), lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
+            } else {
+                Menu { modelRows } label: { pickerLabel }
+                    .menuOrder(.fixed)
             }
-            .menuOrder(.fixed)
 
             if !compact {
                 SelectedTranscriptionModelDetails(model: selection, state: catalogState(for: selection))
@@ -104,6 +62,73 @@ struct TranscriptionModelSelector: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Transcription model")
         .accessibilityValue("\(selection.displayName), \(catalogState(for: selection).statusLabel)")
+    }
+
+    private var modelRows: some View {
+        ForEach(LocalTranscriptionModelFamily.allCases.filter { !$0.models.isEmpty }) { family in
+            Section(family.title) {
+                ForEach(family.models) { model in
+                    Button {
+                        if presentsModelList { isModelListPresented = false }
+                        withAnimation(.snappy(duration: 0.18)) {
+                            if let onSelect {
+                                onSelect(model)
+                            } else {
+                                selection = model
+                            }
+                        }
+                    } label: {
+                        Label(
+                            model.displayName,
+                            systemImage: catalogState(for: model).icon
+                        )
+                    }
+                    .accessibilityValue(catalogState(for: model).menuLabel)
+                }
+            }
+        }
+    }
+
+    private var pickerLabel: some View {
+        HStack(alignment: .center, spacing: MuesliTheme.spacing12) {
+            TranscriptionModelLogo(model: selection)
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: catalogState(for: selection).icon)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(catalogState(for: selection).tint)
+                        .background(Circle().fill(MuesliTheme.backgroundBase))
+                        .offset(x: 4, y: 4)
+                }
+
+            VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
+                if !compact { Text(preparation?.isReady == true && downloadedModels.contains(selection) ? "Active model" : "Selected model")
+                    .font(MuesliTheme.captionMedium())
+                    .foregroundStyle(MuesliTheme.textSecondary) }
+                Text(selection.displayName)
+                    .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                    .foregroundStyle(MuesliTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                if !compact { Text(selection == .appleSpeech ? (preparation?.isReady == true ? "Ready on this iPhone" : "Language setup managed by iOS") : catalogState(for: selection).statusLabel)
+                    .font(MuesliTheme.captionMedium())
+                    .foregroundStyle(catalogState(for: selection).tint) }
+            }
+
+            Spacer(minLength: MuesliTheme.spacing8)
+
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(MuesliTheme.accent)
+        }
+        .padding(MuesliTheme.spacing12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(MuesliTheme.accent.opacity(0.10))
+        .muesliGlassSurface(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.accent, isInteractive: true)
+        .overlay(
+            RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous)
+                .strokeBorder(MuesliTheme.accent.opacity(0.34), lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
     }
 
     private func catalogState(for model: LocalTranscriptionModel) -> ModelCatalogState {

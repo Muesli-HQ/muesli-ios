@@ -9,8 +9,8 @@ actor AppleSpeechRuntime {
         case unavailable, unsupportedLanguage, assetsMissing, emptyTranscript
         var errorDescription: String? {
             switch self {
-            case .unavailable: "Apple Speech is unavailable on this iPhone. Choose another model."
-            case .unsupportedLanguage: "Apple Speech does not support your iPhone’s language. Choose another model."
+            case .unavailable: "Apple Speech is unavailable on this \(DeviceKind.name). Choose another model."
+            case .unsupportedLanguage: "Apple Speech does not support your \(DeviceKind.name)’s language. Choose another model."
             case .assetsMissing: "Apple Speech language setup did not finish. Check your connection and retry."
             case .emptyTranscript: "No speech was found in this recording."
             }

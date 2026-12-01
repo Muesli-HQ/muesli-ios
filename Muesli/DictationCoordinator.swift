@@ -4718,7 +4718,7 @@ final class DictationCoordinator {
             phase: phase,
             progress: normalizedProgress,
             status: phase == .preparing
-                ? "Optimizing for this iPhone..."
+                ? "Optimizing for this \(DeviceKind.name)..."
                 : "Downloading \(model.shortName)",
             detail: detail
         )
@@ -4731,7 +4731,7 @@ final class DictationCoordinator {
         modelPreparation = ModelPreparationState(
             phase: .preparing,
             progress: nil,
-            status: "Optimizing for this iPhone...",
+            status: "Optimizing for this \(DeviceKind.name)...",
             detail: "Download complete"
         )
 
@@ -8346,7 +8346,7 @@ extension DictationCoordinator: ModelBackgroundDownloadServiceDelegate {
         modelPreparation = ModelPreparationState(
             phase: .preparing,
             progress: nil,
-            status: "Optimizing for this iPhone...",
+            status: "Optimizing for this \(DeviceKind.name)...",
             detail: "Download complete"
         )
         prepareDownloadedModelAfterBackgroundDownload(model)

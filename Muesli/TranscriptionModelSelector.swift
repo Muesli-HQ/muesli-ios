@@ -109,7 +109,7 @@ struct TranscriptionModelSelector: View {
                     .foregroundStyle(MuesliTheme.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
-                if !compact { Text(selection == .appleSpeech ? (preparation?.isReady == true ? "Ready on this iPhone" : "Language setup managed by iOS") : catalogState(for: selection).statusLabel)
+                if !compact { Text(selection == .appleSpeech ? (preparation?.isReady == true ? "Ready on this \(DeviceKind.name)" : "Language setup managed by iOS") : catalogState(for: selection).statusLabel)
                     .font(MuesliTheme.captionMedium())
                     .foregroundStyle(catalogState(for: selection).tint) }
             }
@@ -262,7 +262,7 @@ enum ModelCatalogState: Equatable {
         case .downloading:
             "Downloading automatically"
         case .preparing:
-            "Optimizing for this iPhone"
+            "Optimizing for this \(DeviceKind.name)"
         case .failed:
             "Setup needs attention"
         }
@@ -271,7 +271,7 @@ enum ModelCatalogState: Equatable {
     var detailLabel: String {
         switch self {
         case .ready:
-            "Stored locally on this iPhone"
+            "Stored locally on this \(DeviceKind.name)"
         case .needsDownload:
             "Select to download and prepare automatically"
         case .downloading:

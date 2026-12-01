@@ -121,7 +121,7 @@ struct AboutSettingsContent: View {
                     Label("Local-first by design", systemImage: "hand.raised.fill")
                         .font(MuesliTheme.headline())
                         .foregroundStyle(MuesliTheme.textPrimary)
-                    Text("Voice recordings and downloaded speech models stay on this iPhone. Only text is eligible for private iCloud sync when you enable it.")
+                    Text("Voice recordings and downloaded speech models stay on this \(DeviceKind.name). Only text is eligible for private iCloud sync when you enable it.")
                         .font(MuesliTheme.body())
                         .foregroundStyle(MuesliTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)

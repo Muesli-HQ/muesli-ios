@@ -29,7 +29,7 @@ struct SyncQRCodeScannerView: View {
                     Text("Scan Mac QR")
                         .font(MuesliTheme.title1())
                         .foregroundStyle(MuesliTheme.textPrimary)
-                    Text("Point your iPhone at the QR code shown in Muesli on your Mac. The code only opens setup; private iCloud does the sync.")
+                    Text("Point your \(DeviceKind.name) at the QR code shown in Muesli on your Mac. The code only opens setup; private iCloud does the sync.")
                         .font(MuesliTheme.callout())
                         .foregroundStyle(MuesliTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -286,13 +286,13 @@ private enum ScanResult {
     var detail: String {
         switch self {
         case .alreadySynced:
-            return "You are all set. This iPhone and your Mac are already sharing text history through private iCloud."
+            return "You are all set. This \(DeviceKind.name) and your Mac are already sharing text history through private iCloud."
         case .readyToEnable:
             return "This QR is valid. Turn on private iCloud sync to share voice notes, meeting transcripts, notes, and summaries with your Mac."
         case .syncStarted:
             return "Muesli is syncing your text history through private iCloud. Audio recordings stay local."
         case .needsICloud:
-            return "Sign in to iCloud on this iPhone, then scan the Mac QR again."
+            return "Sign in to iCloud on this \(DeviceKind.name), then scan the Mac QR again."
         }
     }
 

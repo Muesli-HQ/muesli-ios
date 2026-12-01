@@ -149,7 +149,7 @@ struct OnboardingView: View {
             )
             appleSyncStatusText = enabled
                 ? "Syncing through your private iCloud account. Audio stays local."
-                : "Sync is off. Voice notes and meetings stay local on this iPhone."
+                : "Sync is off. Voice notes and meetings stay local on this \(DeviceKind.name)."
             refreshAppleSyncStatus()
         }
         .onChange(of: coordinator.syncSetupRequestID) { _, _ in
@@ -397,7 +397,7 @@ struct OnboardingView: View {
                         Text(iCloudSyncEnabled ? "Private iCloud sync is on" : "Continue with private iCloud sync")
                             .font(MuesliTheme.headline())
                             .foregroundStyle(MuesliTheme.textPrimary)
-                        Text("Muesli uses the iCloud account already signed in on this iPhone. No extra account sign-in is required.")
+                        Text("Muesli uses the iCloud account already signed in on this \(DeviceKind.name). No extra account sign-in is required.")
                             .font(MuesliTheme.caption())
                             .foregroundStyle(MuesliTheme.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -486,7 +486,7 @@ struct OnboardingView: View {
         case .syncing:
             return "Syncing"
         case .needsICloud:
-            return "Sign in to iCloud on this iPhone"
+            return "Sign in to iCloud on this \(DeviceKind.name)"
         case .error:
             return "Try again"
         case .notConfigured, .readyToEnable:
@@ -542,7 +542,7 @@ struct OnboardingView: View {
                 Text("Setting Up Your Model")
                     .font(MuesliTheme.title1())
                     .foregroundStyle(MuesliTheme.textPrimary)
-                Text("\(coordinator.selectedTranscriptionModel.shortName) will download and get ready automatically for this iPhone.")
+                Text("\(coordinator.selectedTranscriptionModel.shortName) will download and get ready automatically for this \(DeviceKind.name).")
                     .font(MuesliTheme.body())
                     .foregroundStyle(MuesliTheme.textSecondary)
                 Text("You can continue setup while this runs in the background. Muesli will keep preparing the model as long as the app stays open.")
@@ -840,7 +840,7 @@ struct OnboardingView: View {
                 Text("Meeting Summaries")
                     .font(MuesliTheme.title1())
                     .foregroundStyle(MuesliTheme.textPrimary)
-                Text("Choose a provider for meeting summaries. Transcription stays on your iPhone; summaries send the transcript to your selected provider.")
+                Text("Choose a provider for meeting summaries. Transcription stays on your \(DeviceKind.name); summaries send the transcript to your selected provider.")
                     .font(MuesliTheme.body())
                     .foregroundStyle(MuesliTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1052,7 +1052,7 @@ struct OnboardingView: View {
         case .denied:
             "Microphone access was denied. Open iOS Settings to enable recording."
         case .restricted:
-            "Microphone access is restricted on this iPhone. Check iOS Settings."
+            "Microphone access is restricted on this \(DeviceKind.name). Check iOS Settings."
         case .notDetermined:
             "Record speech for local transcription."
         @unknown default:
@@ -1202,7 +1202,7 @@ struct OnboardingView: View {
             appleSyncSnapshot = await AppleSyncAccountManager.shared.snapshot()
             if iCloudSyncEnabled && !appleSyncSnapshot.isICloudAvailable {
                 pinnedSyncSetupStatusText = nil
-                appleSyncStatusText = "Sign in to iCloud on this iPhone before enabling Muesli sync."
+                appleSyncStatusText = "Sign in to iCloud on this \(DeviceKind.name) before enabling Muesli sync."
             } else if iCloudSyncEnabled {
                 pinnedSyncSetupStatusText = nil
                 if let remoteDeviceName = MuesliBridgeDeviceIdentity.remoteDeviceDisplayName {
@@ -1212,7 +1212,7 @@ struct OnboardingView: View {
                 }
             } else if !appleSyncSnapshot.isICloudAvailable {
                 pinnedSyncSetupStatusText = nil
-                appleSyncStatusText = "Sign in to iCloud on this iPhone, then return to Muesli."
+                appleSyncStatusText = "Sign in to iCloud on this \(DeviceKind.name), then return to Muesli."
             } else if let pinnedSyncSetupStatusText {
                 appleSyncStatusText = pinnedSyncSetupStatusText
             } else {
@@ -1225,7 +1225,7 @@ struct OnboardingView: View {
     private func enablePrivateICloudBridge() -> Bool {
         pinnedSyncSetupStatusText = nil
         guard appleSyncSnapshot.isICloudAvailable else {
-            appleSyncStatusText = "Sign in to iCloud on this iPhone, then return to Muesli."
+            appleSyncStatusText = "Sign in to iCloud on this \(DeviceKind.name), then return to Muesli."
             return false
         }
         AppTelemetry.signal("bridge_enable_started", parameters: ["platform": "ios", "source": currentSyncSetupSource])

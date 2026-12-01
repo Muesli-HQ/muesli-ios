@@ -27,7 +27,7 @@ enum RecordingMicrophonePreference: String, CaseIterable, Identifiable {
         case .automatic:
             "Uses AirPods or Bluetooth when connected, otherwise falls back to iPhone."
         case .builtIn:
-            "Records from this iPhone even when headphones are connected."
+            "Records from this \(DeviceKind.name) even when headphones are connected."
         case .bluetooth:
             "Uses a connected headset mic. Music may pause or switch quality."
         case .external:

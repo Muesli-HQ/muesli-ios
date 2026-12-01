@@ -431,11 +431,11 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         let modelDirectory = try localModelDirectory(for: model)
         progress?(0.88, "Loading downloaded model...")
         let models = try await Self.loadLocalAsrModels(from: modelDirectory, version: asrVersion, encoderComputeUnits: Self.encoderComputeUnits(for: model))
-        progress?(1.0, "Preparing model for this iPhone...")
+        progress?(1.0, "Preparing model for this \(DeviceKind.name)...")
         let manager = AsrManager(config: .default)
         let loadHeartbeat = Self.modelLoadHeartbeatTask(
             progress: progress,
-            message: "Preparing model for this iPhone..."
+            message: "Preparing model for this \(DeviceKind.name)..."
         )
         defer {
             loadHeartbeat?.cancel()

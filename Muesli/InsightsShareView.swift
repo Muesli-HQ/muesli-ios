@@ -192,7 +192,7 @@ private struct InsightsShareCard: View {
                 Spacer(minLength: 30)
 
                 HStack {
-                    Text("Private by design. Made on this iPhone.")
+                    Text("Private by design. Made on this \(DeviceKind.name).")
                         .font(MuesliTheme.font(size: 15, weight: .medium))
                         .foregroundStyle(pale.opacity(0.88))
                         .shadow(color: Color.black.opacity(0.48), radius: 3, y: 1)

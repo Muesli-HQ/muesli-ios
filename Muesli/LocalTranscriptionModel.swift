@@ -83,7 +83,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         case .parakeetRedux: "Compact multilingual transcription in 25 languages."
         case .phonon25: "Multilingual transcription with a smaller download."
         case .nemotron35: "Live multilingual transcription with automatic language detection."
-        case .appleSpeech: "Private, on-device transcription in your iPhone’s language. Language assets are managed by iOS."
+        case .appleSpeech: "Private, on-device transcription in your \(DeviceKind.name)’s language. Language assets are managed by iOS."
         case .parakeetUnified:
             "English transcription with punctuation and capitalization. Results appear after recording."
         case .parakeetTdtCtc110m:

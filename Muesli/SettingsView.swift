@@ -104,7 +104,7 @@ struct SettingsView: View {
                     )
                     appleSyncStatusText = enabled
                         ? "Private iCloud sync is on. Open Muesli on your Mac to see the same text history."
-                        : "iCloud sync is off. Your data stays local on this iPhone."
+                        : "iCloud sync is off. Your data stays local on this \(DeviceKind.name)."
                     if enabled {
                         AppTelemetry.signal("bridge_enable_started", parameters: ["platform": "ios", "source": "settings"])
                         coordinator.syncICloudTextIfEnabled(reason: "settings_toggle")
@@ -315,7 +315,7 @@ struct SettingsView: View {
                 SettingsToggleRow(
                     icon: "waveform.circle",
                     title: "Save Voice Note Audio",
-                    detail: "Keep the original audio on this iPhone. Audio does not sync.",
+                    detail: "Keep the original audio on this \(DeviceKind.name). Audio does not sync.",
                     isOn: $keepDictationAudioRecordings
                 )
                 Divider().overlay(MuesliTheme.surfaceBorder)
@@ -492,7 +492,7 @@ struct SettingsView: View {
     }
 
     private func modelRemovalConfirmationMessage(for model: LocalTranscriptionModel) -> String {
-        let storage = "This permanently removes \(model.displayName) from this iPhone and frees its local storage."
+        let storage = "This permanently removes \(model.displayName) from this \(DeviceKind.name) and frees its local storage."
         guard model == coordinator.selectedTranscriptionModel else { return storage }
         return "\(storage) It remains selected but unavailable until you select it again to download it."
     }
@@ -697,12 +697,12 @@ struct SettingsView: View {
             appleSyncSnapshot = await AppleSyncAccountManager.shared.snapshot()
             guard isActive else { return }
             if iCloudSyncEnabled && !appleSyncSnapshot.isICloudAvailable {
-                appleSyncStatusText = "Sign in to iCloud on this iPhone before enabling Muesli sync."
+                appleSyncStatusText = "Sign in to iCloud on this \(DeviceKind.name) before enabling Muesli sync."
             } else if iCloudSyncEnabled {
                 if let remoteDeviceName = MuesliBridgeDeviceIdentity.remoteDeviceDisplayName {
                     appleSyncStatusText = "Private iCloud sync is on with \(remoteDeviceName)."
                 } else {
-                    appleSyncStatusText = "Private iCloud sync is on. Your Muesli text history follows this iPhone and Mac."
+                    appleSyncStatusText = "Private iCloud sync is on. Your Muesli text history follows this \(DeviceKind.name) and Mac."
                 }
             } else {
                 appleSyncStatusText = nil
@@ -713,7 +713,7 @@ struct SettingsView: View {
     @discardableResult
     private func enablePrivateICloudSyncFromQR() -> Bool {
         guard appleSyncSnapshot.isICloudAvailable else {
-            appleSyncStatusText = "Sign in to iCloud on this iPhone, then scan the Mac QR again."
+            appleSyncStatusText = "Sign in to iCloud on this \(DeviceKind.name), then scan the Mac QR again."
             return false
         }
         AppTelemetry.signal("bridge_enable_started", parameters: ["platform": "ios", "source": "settings_qr"])
@@ -792,7 +792,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .aiSummaries:
             "Meeting summary providers, auth, and model selection."
         case .syncPrivacy:
-            "Private iCloud sync between this iPhone and your Mac."
+            "Private iCloud sync between this \(DeviceKind.name) and your Mac."
         case .appearance:
             "Color theme, light and dark mode, and app accent."
         case .about:
@@ -1504,7 +1504,7 @@ final class AppleSyncAccountManager {
 
         let detail: String
         if !cloud.isAvailable {
-            detail = "Sign in to iCloud on this iPhone to sync text with your Mac."
+            detail = "Sign in to iCloud on this \(DeviceKind.name) to sync text with your Mac."
         } else {
             detail = "Ready for private iCloud text sync. Voice notes, transcripts, notes, and summaries will sync through your iCloud account."
         }

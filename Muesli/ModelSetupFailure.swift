@@ -31,7 +31,7 @@ struct ModelSetupFailure {
             return .init(status: "Connection interrupted", detail: "Check your connection, then retry setup.")
         }
         return .init(status: "Model setup failed",
-                     detail: "The model could not be prepared on this iPhone. Retry setup, or choose a smaller model. If it keeps failing, remove this model and download it again.")
+                     detail: "The model could not be prepared on this \(DeviceKind.name). Retry setup, or choose a smaller model. If it keeps failing, remove this model and download it again.")
     }
 }
 

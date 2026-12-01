@@ -303,9 +303,13 @@ private struct ActionButtonFilledStyle: ButtonStyle {
         configuration.label
             .font(MuesliTheme.headline()).foregroundStyle(Color(hex: 0x101721))
             .frame(maxWidth: .infinity, minHeight: 54)
-            .background(tint.opacity(isEnabled ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 16))
+            .muesliProminentGlass(
+                RoundedRectangle(cornerRadius: 16, style: .continuous),
+                tint: tint.opacity(isEnabled ? 1 : 0.5)
+            )
             .contentShape(RoundedRectangle(cornerRadius: 16))
-            .opacity(configuration.isPressed ? 0.8 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.spring(response: 0.28, dampingFraction: 0.62), value: configuration.isPressed)
     }
 }
 

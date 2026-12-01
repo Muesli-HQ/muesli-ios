@@ -1304,6 +1304,7 @@ private extension SyncOrigin {
 
 private struct DictationSourceFilterPicker: View {
     @Binding var selection: DictationSourceFilter
+    @Namespace private var selectionNamespace
 
     var body: some View {
         HStack(spacing: MuesliTheme.spacing4) {
@@ -1320,8 +1321,13 @@ private struct DictationSourceFilterPicker: View {
                         .minimumScaleFactor(0.82)
                         .frame(maxWidth: .infinity)
                         .frame(height: 32)
-                        .background(selection == filter ? MuesliTheme.accent.opacity(0.13) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))
+                        .background {
+                            if selection == filter {
+                                RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous)
+                                    .fill(MuesliTheme.accent.opacity(0.13))
+                                    .matchedGeometryEffect(id: "dictationSourceFilter.selection", in: selectionNamespace)
+                            }
+                        }
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
                         .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))

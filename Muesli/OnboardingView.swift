@@ -16,6 +16,8 @@ struct OnboardingView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var coordinator: DictationCoordinator
+    /// Steps slide in from the trailing edge going forward, leading going back.
+    @State private var isMovingForward = true
     @State private var currentStep: OnboardingStep = OnboardingStep(
         rawValue: UserDefaults.standard.integer(forKey: OnboardingPreferenceKeys.currentStep)
     ) ?? .profile
@@ -44,6 +46,13 @@ struct OnboardingView: View {
         OnboardingStep.orderedSteps(for: useCaseDraft)
     }
 
+    private var stepTransition: AnyTransition {
+        .asymmetric(
+            insertion: .move(edge: isMovingForward ? .trailing : .leading).combined(with: .opacity),
+            removal: .opacity
+        )
+    }
+
     private var currentSyncSetupSource: String {
         activeSyncSetupSource ?? "onboarding"
     }
@@ -69,12 +78,16 @@ struct OnboardingView: View {
                         meetingSummaryStep
                     }
                 }
+                .id(currentStep)
+                .transition(stepTransition)
                 .padding(.horizontal, MuesliTheme.spacing20)
                 .padding(.top, MuesliTheme.spacing24)
                 .padding(.bottom, MuesliTheme.spacing32 + 64)
             }
-
-            footer
+            // The footer floats over the step so content scrolls beneath its glass.
+            .overlay(alignment: .bottom) {
+                footer
+            }
         }
         .background(MuesliTheme.backgroundBase)
         .tint(MuesliTheme.accent)
@@ -194,6 +207,7 @@ struct OnboardingView: View {
                         .frame(height: 4)
                 }
             }
+            .animation(.snappy(duration: 0.3), value: currentStep)
         }
         .padding(.horizontal, MuesliTheme.spacing20)
         .padding(.top, MuesliTheme.spacing20)
@@ -347,21 +361,12 @@ struct OnboardingView: View {
                             .foregroundStyle(isComplete ? MuesliTheme.success : .white)
                             .padding(.horizontal, MuesliTheme.spacing12)
                             .frame(minHeight: 44)
-                            .background(
-                                Capsule()
-                                    .fill(isComplete ? MuesliTheme.success.opacity(0.13) : MuesliTheme.accent)
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    isComplete ? MuesliTheme.success.opacity(0.45) : MuesliTheme.accent.opacity(0.55),
-                                    lineWidth: 1
-                                )
-                        )
+                            .modifier(PermissionButtonSurface(isComplete: isComplete))
                         .padding(.vertical, 5)
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MuesliPressableButtonStyle())
+                .animation(.spring(response: 0.35, dampingFraction: 0.7), value: isComplete)
                 .disabled(isComplete)
             }
             .padding(MuesliTheme.spacing16)
@@ -411,11 +416,9 @@ struct OnboardingView: View {
                             .frame(maxWidth: .infinity)
                             .frame(height: 48)
                             .foregroundStyle(MuesliTheme.accent)
-                            .background(MuesliTheme.accentSubtle)
-                            .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                            .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                            .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.accent)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MuesliPressableButtonStyle())
 
                     Button {
                         enablePrivateICloudBridge()
@@ -425,11 +428,13 @@ struct OnboardingView: View {
                             .frame(maxWidth: .infinity)
                             .frame(height: 48)
                             .foregroundStyle(bridgeActionDisabled ? MuesliTheme.textTertiary : .white)
-                            .background(bridgeActionDisabled ? MuesliTheme.surfacePrimary : MuesliTheme.accent)
-                            .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                            .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                            .muesliProminentGlass(
+                                RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                                tint: bridgeActionDisabled ? MuesliTheme.surfacePrimary : MuesliTheme.accent
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MuesliPressableButtonStyle())
                     .disabled(bridgeActionDisabled)
 
                     Text(appleSyncStatusText ?? appleSyncSnapshot.detail)
@@ -780,11 +785,13 @@ struct OnboardingView: View {
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 48)
                                 .foregroundStyle(.white)
-                                .background(MuesliTheme.accent)
-                                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                                .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                                .muesliProminentGlass(
+                                    RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                                    tint: MuesliTheme.accent
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MuesliPressableButtonStyle())
                     }
                 }
                 .padding(MuesliTheme.spacing16)
@@ -910,11 +917,13 @@ struct OnboardingView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
                 .foregroundStyle(.white)
-                .background(chatGPTSignedIn ? MuesliTheme.success : MuesliTheme.accent)
-                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                .muesliProminentGlass(
+                    RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                    tint: chatGPTSignedIn ? MuesliTheme.success : MuesliTheme.accent
+                )
+                .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MuesliPressableButtonStyle())
             .disabled(!meetingSummariesEnabled || isChatGPTSignInPresented)
 
             SettingsModelPickerRow(
@@ -959,21 +968,22 @@ struct OnboardingView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
                 .foregroundStyle(.white)
-                .background(canContinue ? MuesliTheme.accent : MuesliTheme.surfacePrimary)
-                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
+                .muesliProminentGlass(
+                    RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                    tint: canContinue ? MuesliTheme.accent : MuesliTheme.surfacePrimary
+                )
                 .overlay(
                     RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous)
                         .strokeBorder(MuesliTheme.glassHighlight, lineWidth: canContinue ? 0.8 : 0)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MuesliPressableButtonStyle())
             .disabled(!canContinue)
         }
         .padding(.horizontal, MuesliTheme.spacing20)
         .padding(.top, MuesliTheme.spacing12)
         .padding(.bottom, MuesliTheme.spacing20)
-        .background(MuesliTheme.backgroundBase)
     }
 
     private var primaryButtonTitle: String {
@@ -1136,13 +1146,19 @@ struct OnboardingView: View {
             OnboardingPreferenceKeys.clear()
             coordinator.completeOnboarding()
         } else if let nextStep = currentStep.next(in: orderedSteps) {
-            currentStep = nextStep
+            isMovingForward = true
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+                currentStep = nextStep
+            }
         }
     }
 
     private func goBack() {
         guard let previous = currentStep.previous(in: orderedSteps) else { return }
-        currentStep = previous
+        isMovingForward = false
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+            currentStep = previous
+        }
     }
 
     private func refreshPermissionStatus() {
@@ -1676,5 +1692,22 @@ private struct RotatingPreparationHint: View {
             .onChange(of: messages) { _, _ in
                 index = 0
             }
+    }
+}
+
+
+/// A granted permission settles into a quiet outline; one still needed is
+/// tinted glass.
+private struct PermissionButtonSurface: ViewModifier {
+    let isComplete: Bool
+
+    func body(content: Content) -> some View {
+        if isComplete {
+            content
+                .background(Capsule().fill(MuesliTheme.success.opacity(0.13)))
+                .overlay(Capsule().strokeBorder(MuesliTheme.success.opacity(0.45), lineWidth: 1))
+        } else {
+            content.muesliProminentGlass(Capsule(), tint: MuesliTheme.accent)
+        }
     }
 }

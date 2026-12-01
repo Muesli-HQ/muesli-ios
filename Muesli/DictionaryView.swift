@@ -255,11 +255,9 @@ private struct CustomWordRow: View {
                     .font(.system(size: 15, weight: .semibold))
                     .frame(width: 36, height: 36)
                     .foregroundStyle(MuesliTheme.destructive)
-                    .background(MuesliTheme.destructive.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                    .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                    .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.destructive)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MuesliPressableButtonStyle())
             .accessibilityLabel("Delete dictionary entry")
         }
         .padding(MuesliTheme.spacing12)

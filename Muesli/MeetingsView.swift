@@ -197,11 +197,13 @@ struct MeetingsView: View {
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
                             .foregroundStyle(.white)
-                            .background(statusColor)
-                            .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                            .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                            .muesliProminentGlass(
+                                RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                                tint: statusColor
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MuesliPressableButtonStyle())
                     .disabled(coordinator.activeMeetingSessionID == nil)
                 } else {
                     TextField("Meeting title", text: $meetingTitle)
@@ -360,7 +362,7 @@ struct MeetingsView: View {
                                     transcript: item.transcript
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(MuesliPressableButtonStyle(scale: 0.98))
                             .contentShape(Rectangle())
                         }
                     }
@@ -712,6 +714,7 @@ private enum MeetingStatusFilter: String, CaseIterable, Identifiable {
 
 private struct MeetingSourceFilterPicker: View {
     @Binding var selection: MeetingSourceFilter
+    @Namespace private var selectionNamespace
 
     var body: some View {
         HStack(spacing: MuesliTheme.spacing4) {
@@ -728,8 +731,13 @@ private struct MeetingSourceFilterPicker: View {
                         .minimumScaleFactor(0.82)
                         .frame(maxWidth: .infinity)
                         .frame(height: 32)
-                        .background(selection == filter ? MuesliTheme.accent.opacity(0.13) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))
+                        .background {
+                            if selection == filter {
+                                RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous)
+                                    .fill(MuesliTheme.accent.opacity(0.13))
+                                    .matchedGeometryEffect(id: "meetingSourceFilter.selection", in: selectionNamespace)
+                            }
+                        }
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
                         .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))
@@ -1135,11 +1143,9 @@ private struct MeetingSessionDetailView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(MuesliTheme.accent)
                         .frame(width: 38, height: 38)
-                        .background(MuesliTheme.surfacePrimary.opacity(0.74))
-                        .clipShape(Circle())
-                        .contentShape(Circle())
+                        .muesliGlassButton(cornerRadius: 22, tint: nil)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MuesliPressableButtonStyle())
                 .accessibilityLabel("Edit meeting title")
             }
 
@@ -1245,11 +1251,13 @@ private struct MeetingSessionDetailView: View {
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 48)
-                                .background(MuesliTheme.destructive.opacity(0.88))
-                                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                                .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                                .muesliProminentGlass(
+                                    RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                                    tint: MuesliTheme.destructive
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MuesliPressableButtonStyle())
                         .accessibilityIdentifier("meetingDetail.stopButton")
                     }
                 }
@@ -1294,10 +1302,9 @@ private struct MeetingSessionDetailView: View {
                     .foregroundStyle(MuesliTheme.accent)
                     .padding(.horizontal, 10)
                     .frame(height: 30)
-                    .background(MuesliTheme.accentSubtle)
-                    .clipShape(Capsule())
+                    .muesliGlassButton(cornerRadius: 22, tint: MuesliTheme.accent)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MuesliPressableButtonStyle())
             .accessibilityLabel(isEditingCompletedManualNotes ? "Finish editing manual notes" : "Edit manual notes")
         } else if canEditManualNotes {
             Text(manualNotesSaveState.label)
@@ -1393,11 +1400,9 @@ private struct MeetingSessionDetailView: View {
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 44)
                                 .foregroundStyle(MuesliTheme.accent)
-                                .background(MuesliTheme.accentSubtle)
-                                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                                .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                                .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.accent)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MuesliPressableButtonStyle())
 
                         Button(role: .destructive) {
                             isConfirmingAudioDelete = true
@@ -1406,11 +1411,9 @@ private struct MeetingSessionDetailView: View {
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(MuesliTheme.destructive)
                                 .frame(width: 48, height: 44)
-                                .background(MuesliTheme.destructive.opacity(0.08))
-                                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                                .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                                .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.destructive)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MuesliPressableButtonStyle())
                         .accessibilityLabel("Delete meeting audio")
                     }
                 }
@@ -1431,11 +1434,13 @@ private struct MeetingSessionDetailView: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
                     .foregroundStyle(.white)
-                    .background(MuesliTheme.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                    .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                    .muesliProminentGlass(
+                        RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                        tint: MuesliTheme.accent
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MuesliPressableButtonStyle())
             .disabled(!modelPreparation.isReady)
         } else {
             transcriptActionsSection
@@ -1457,11 +1462,9 @@ private struct MeetingSessionDetailView: View {
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
                             .foregroundStyle(MuesliTheme.accent)
-                            .background(MuesliTheme.accentSubtle)
-                            .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                            .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                            .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.accent)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MuesliPressableButtonStyle())
 
                     Menu {
                         ForEach(MeetingShareKind.available(for: transcript)) { kind in
@@ -1477,11 +1480,9 @@ private struct MeetingSessionDetailView: View {
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
                             .foregroundStyle(MuesliTheme.accent)
-                            .background(MuesliTheme.surfacePrimary)
-                            .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                            .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                            .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: nil)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MuesliPressableButtonStyle())
                 }
                 .padding(MuesliTheme.spacing8)
             }
@@ -1499,11 +1500,9 @@ private struct MeetingSessionDetailView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
                 .foregroundStyle(MuesliTheme.destructive)
-                .background(MuesliTheme.destructive.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.destructive)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MuesliPressableButtonStyle())
         }
     }
 
@@ -2042,11 +2041,13 @@ struct SavedAudioPlayerView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 40)
                         .foregroundStyle(.white)
-                        .background(MuesliTheme.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                        .muesliProminentGlass(
+                            RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                            tint: MuesliTheme.accent
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MuesliPressableButtonStyle())
                 .disabled(isRecording)
 
                 Button(action: stopPlayback) {
@@ -2055,11 +2056,9 @@ struct SavedAudioPlayerView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 40)
                         .foregroundStyle(MuesliTheme.textPrimary)
-                        .background(MuesliTheme.surfacePrimary)
-                        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                        .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: nil)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MuesliPressableButtonStyle())
                 .disabled(currentTime == 0 && !isPlaying)
                 .opacity(currentTime == 0 && !isPlaying ? 0.55 : 1)
             }

@@ -357,10 +357,7 @@ struct MeetingsView: View {
                             )
                         ) {
                             NavigationLink(value: item.session.id) {
-                                MeetingSessionRow(
-                                    session: item.session,
-                                    transcript: item.transcript
-                                )
+                                MeetingSessionRow(session: item.session)
                             }
                             .buttonStyle(MuesliPressableButtonStyle(scale: 0.98))
                             .contentShape(Rectangle())
@@ -875,7 +872,6 @@ private extension View {
 
 private struct MeetingSessionRow: View {
     let session: RecordingSession
-    let transcript: Transcript?
 
     var body: some View {
         MeetingPanel(tint: session.phase.tint) {
@@ -893,10 +889,6 @@ private struct MeetingSessionRow: View {
                     Text(rowSubtitle)
                         .font(MuesliTheme.caption())
                         .foregroundStyle(MuesliTheme.textSecondary)
-                        .lineLimit(1)
-                    Text(previewText)
-                        .font(MuesliTheme.caption())
-                        .foregroundStyle(previewColor)
                         .lineLimit(1)
                 }
 
@@ -920,45 +912,12 @@ private struct MeetingSessionRow: View {
         }
     }
 
+    /// Time first, then date, e.g. "4:31 PM · 30 Nov 2026".
     private var rowSubtitle: String {
-        "\(session.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(session.sourceDisplayName)"
+        let time = session.createdAt.formatted(date: .omitted, time: .shortened)
+        let date = session.createdAt.formatted(date: .abbreviated, time: .omitted)
+        return "\(time) · \(date)"
     }
-
-    private var previewText: String {
-        if session.phase == .recording {
-            return "In progress"
-        }
-        if session.phase == .transcribing {
-            return "Creating transcript and notes"
-        }
-        if let summary = transcript?.summaryText?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-            return summary.replacingOccurrences(of: "\n", with: " ")
-        }
-        if let manualNotes = session.manualNotes?.trimmingCharacters(in: .whitespacesAndNewlines), !manualNotes.isEmpty {
-            return manualNotes.replacingOccurrences(of: "\n", with: " ")
-        }
-        if let speakerTranscript = transcript?.speakerTranscript?.trimmingCharacters(in: .whitespacesAndNewlines), !speakerTranscript.isEmpty {
-            return speakerTranscript.replacingOccurrences(of: "\n", with: " ")
-        }
-        if let text = transcript?.text.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-            return text
-        }
-        if let error = session.errorMessage, !error.isEmpty {
-            return error
-        }
-        return session.phase.description
-    }
-
-    private var previewColor: Color {
-        session.errorMessage == nil ? MuesliTheme.textSecondary : MuesliTheme.destructive
-    }
-
-    fileprivate static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter
-    }()
 }
 
 private struct MeetingSessionDetailView: View {

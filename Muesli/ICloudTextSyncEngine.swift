@@ -257,7 +257,7 @@ enum MuesliBridgeDeviceIdentity {
 
     private static func currentDeviceName() -> String {
         let name = ProcessInfo.processInfo.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "This iPhone" : name
+        return name.isEmpty ? "This \(DeviceKind.name)" : name
     }
 
     private static func appVersion() -> String {

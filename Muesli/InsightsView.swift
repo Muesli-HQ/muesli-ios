@@ -71,11 +71,11 @@ struct InsightsView: View {
                     if source == .all && data.words > 0 {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Where you dictate").font(MuesliTheme.title3())
-                            LabeledContent("This iPhone", value: data.iphoneWords.formatted() + " words")
+                            LabeledContent("This \(DeviceKind.name)", value: data.iphoneWords.formatted() + " words")
                             LabeledContent("From Mac", value: data.macWords.formatted() + " words")
                         }
                     }
-                    Text("Calculated on this iPhone from available history, including synced records.")
+                    Text("Calculated on this \(DeviceKind.name) from available history, including synced records.")
                         .font(MuesliTheme.caption()).foregroundStyle(MuesliTheme.textSecondary)
                 }
                 .padding(20)

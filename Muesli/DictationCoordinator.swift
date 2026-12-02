@@ -4718,7 +4718,7 @@ final class DictationCoordinator {
             phase: phase,
             progress: normalizedProgress,
             status: phase == .preparing
-                ? "Optimizing for this iPhone..."
+                ? "Optimizing for this \(DeviceKind.name)..."
                 : "Downloading \(model.shortName)",
             detail: detail
         )
@@ -4731,7 +4731,7 @@ final class DictationCoordinator {
         modelPreparation = ModelPreparationState(
             phase: .preparing,
             progress: nil,
-            status: "Optimizing for this iPhone...",
+            status: "Optimizing for this \(DeviceKind.name)...",
             detail: "Download complete"
         )
 
@@ -6708,7 +6708,7 @@ final class DictationCoordinator {
         } else if stage == "Decode audio" {
             audioImportError = "This audio could not be decoded. Try exporting it as M4A or WAV."
         } else if stage == "Choose file" || stage == "Copy from Files" {
-            audioImportError = "Couldn’t read this file from Files. Download it to On My iPhone, then try again."
+            audioImportError = "Couldn’t read this file from Files. Download it to On My \(DeviceKind.name), then try again."
         } else {
             audioImportError = "Couldn’t finish importing the audio. Your source file is unchanged."
         }
@@ -8346,7 +8346,7 @@ extension DictationCoordinator: ModelBackgroundDownloadServiceDelegate {
         modelPreparation = ModelPreparationState(
             phase: .preparing,
             progress: nil,
-            status: "Optimizing for this iPhone...",
+            status: "Optimizing for this \(DeviceKind.name)...",
             detail: "Download complete"
         )
         prepareDownloadedModelAfterBackgroundDownload(model)

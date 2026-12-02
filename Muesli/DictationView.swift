@@ -1268,7 +1268,7 @@ private extension SyncOrigin {
     var title: String {
         switch self {
         case .thisIPhone:
-            "This iPhone"
+            "This \(DeviceKind.name)"
         case .fromMac:
             "From Mac"
         }
@@ -1286,7 +1286,7 @@ private extension SyncOrigin {
     var systemImage: String {
         switch self {
         case .thisIPhone:
-            "iphone"
+            DeviceKind.symbol
         case .fromMac:
             "macbook"
         }
@@ -1705,7 +1705,7 @@ struct DictationAudioDetailView: View {
 
                         VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
                             if let fileName = session.audioFileName {
-                                Label(fileName, systemImage: "iphone")
+                                Label(fileName, systemImage: DeviceKind.symbol)
                                     .font(MuesliTheme.caption())
                                     .foregroundStyle(MuesliTheme.textTertiary)
                                     .lineLimit(1)

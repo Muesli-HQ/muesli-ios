@@ -13,7 +13,7 @@ enum DictationSourceFilter: String, CaseIterable, Identifiable, Equatable {
         case .all:
             "All"
         case .thisIPhone:
-            "This iPhone"
+            "This \(DeviceKind.name)"
         case .fromMac:
             "From Mac"
         }

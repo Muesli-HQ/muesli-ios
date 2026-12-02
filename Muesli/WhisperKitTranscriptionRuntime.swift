@@ -29,7 +29,7 @@ actor WhisperKitTranscriptionRuntime {
         try ModelSetupStorage.check(at: modelFolder, downloadBytes: 0,
                                     modelBytes: Self.estimatedDownloadBytes(for: variant))
 
-        progress?(0.94, "Optimizing WhisperKit for this iPhone...")
+        progress?(0.94, "Optimizing WhisperKit for this \(DeviceKind.name)...")
         #if DEBUG
         let validationLogging = Bundle.main.bundleIdentifier == "com.phequals7.muesli.ios.dev"
             && ProcessInfo.processInfo.arguments.contains("--muesli-validate-models")

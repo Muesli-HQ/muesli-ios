@@ -461,7 +461,7 @@ struct MeetingsView: View {
                     .font(MuesliTheme.headline())
                     .foregroundStyle(MuesliTheme.textPrimary)
 
-                Text("Recorded meetings stay on this iPhone and can be transcribed later with the local model.")
+                Text("Recorded meetings stay on this \(DeviceKind.name) and can be transcribed later with the local model.")
                     .font(MuesliTheme.body())
                     .foregroundStyle(MuesliTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -650,7 +650,7 @@ private enum MeetingSourceFilter: String, CaseIterable, Identifiable {
         case .all:
             "All"
         case .thisIPhone:
-            "This iPhone"
+            "This \(DeviceKind.name)"
         case .fromMac:
             "From Mac"
         }
@@ -1888,11 +1888,11 @@ private extension RecordingSession {
     }
 
     var sourceDisplayName: String {
-        isFromMac ? "From Mac" : "This iPhone"
+        isFromMac ? "From Mac" : "This \(DeviceKind.name)"
     }
 
     var sourceSystemImage: String {
-        isFromMac ? "desktopcomputer" : "iphone"
+        isFromMac ? "desktopcomputer" : DeviceKind.symbol
     }
 }
 

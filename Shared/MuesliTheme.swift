@@ -383,14 +383,39 @@ extension View {
     }
 }
 
+/// Springs a pressed control down slightly. With Reduce Motion on, it dims
+/// instead so the press is still visible without movement.
+private struct MuesliPressFeedbackModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let isPressed: Bool
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content
+                .opacity(isPressed ? 0.7 : 1)
+                .animation(.easeOut(duration: 0.12), value: isPressed)
+        } else {
+            content
+                .scaleEffect(isPressed ? scale : 1)
+                .animation(.spring(response: 0.28, dampingFraction: 0.62), value: isPressed)
+        }
+    }
+}
+
+extension View {
+    func muesliPressFeedback(isPressed: Bool, scale: CGFloat = 0.97) -> some View {
+        modifier(MuesliPressFeedbackModifier(isPressed: isPressed, scale: scale))
+    }
+}
+
 /// Gives any tappable card or control a soft spring when pressed.
 struct MuesliPressableButtonStyle: ButtonStyle {
     var scale: CGFloat = 0.97
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
-            .animation(.spring(response: 0.28, dampingFraction: 0.62), value: configuration.isPressed)
+            .muesliPressFeedback(isPressed: configuration.isPressed, scale: scale)
     }
 }
 
@@ -409,8 +434,7 @@ struct MuesliPrimaryButtonStyle: ButtonStyle {
             .foregroundStyle(isEnabled ? MuesliTheme.onAccent : MuesliTheme.textSecondary)
             .background(isEnabled ? accent : MuesliTheme.surfacePrimary,
                         in: RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.28, dampingFraction: 0.62), value: configuration.isPressed)
+            .muesliPressFeedback(isPressed: configuration.isPressed, scale: 0.97)
     }
 }
 

@@ -180,8 +180,14 @@ final class MuesliSmokeUITests: XCTestCase {
             }
             island.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1)
         }
+        let listening = springboard.staticTexts["Listening"]
         expandIsland()
-        XCTAssertTrue(springboard.staticTexts["Listening"].waitForExistence(timeout: 30),
+        if !listening.waitForExistence(timeout: 10) {
+            // On slower CI simulators the first long-press can land before
+            // SpringBoard accepts gestures on the activity. Press once more.
+            expandIsland()
+        }
+        XCTAssertTrue(listening.waitForExistence(timeout: 30),
                       "Dynamic Island did not expand to show Listening")
         captureActionButton(springboard, name: "Dynamic Island expanded dictation")
         XCTAssertTrue(springboard.buttons["Stop keyboard dictation recording"].exists)

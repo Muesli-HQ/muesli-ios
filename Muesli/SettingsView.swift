@@ -3,6 +3,7 @@ import CloudKit
 import SwiftUI
 
 struct SettingsView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var coordinator: DictationCoordinator
     var openSyncPrivacyRequest: UUID?
     var openInputRequest: UUID?
@@ -143,10 +144,7 @@ struct SettingsView: View {
                 }
                 .padding(MuesliTheme.spacing20)
             }
-            .transition(.asymmetric(
-                insertion: .move(edge: .trailing).combined(with: .opacity),
-                removal: .move(edge: .trailing).combined(with: .opacity)
-            ))
+            .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: MuesliTheme.spacing16) {
@@ -1364,6 +1362,7 @@ private struct SettingsAppearanceModePicker: View {
 }
 
 private struct SettingsAccentThemePicker: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selection: String
 
     private var selectedTheme: MuesliAccentTheme {
@@ -1407,7 +1406,7 @@ private struct SettingsAccentThemePicker: View {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 14, weight: .bold))
                                         .foregroundStyle(.white)
-                                        .transition(.scale.combined(with: .opacity))
+                                        .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
                                 }
                             }
                             .animation(.spring(response: 0.3, dampingFraction: 0.6), value: selectedTheme)

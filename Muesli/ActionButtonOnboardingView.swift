@@ -308,8 +308,7 @@ private struct ActionButtonFilledStyle: ButtonStyle {
                 tint: tint.opacity(isEnabled ? 1 : 0.5)
             )
             .contentShape(RoundedRectangle(cornerRadius: 16))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.28, dampingFraction: 0.62), value: configuration.isPressed)
+            .muesliPressFeedback(isPressed: configuration.isPressed, scale: 0.97)
     }
 }
 

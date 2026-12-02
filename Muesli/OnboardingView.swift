@@ -17,6 +17,7 @@ struct OnboardingView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var coordinator: DictationCoordinator
     /// Steps slide in from the trailing edge going forward, leading going back.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isMovingForward = true
     @State private var currentStep: OnboardingStep = OnboardingStep(
         rawValue: UserDefaults.standard.integer(forKey: OnboardingPreferenceKeys.currentStep)
@@ -47,10 +48,15 @@ struct OnboardingView: View {
     }
 
     private var stepTransition: AnyTransition {
-        .asymmetric(
+        if reduceMotion { return .opacity }
+        return .asymmetric(
             insertion: .move(edge: isMovingForward ? .trailing : .leading).combined(with: .opacity),
             removal: .opacity
         )
+    }
+
+    private var stepAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.45, dampingFraction: 0.86)
     }
 
     private var currentSyncSetupSource: String {
@@ -1147,7 +1153,7 @@ struct OnboardingView: View {
             coordinator.completeOnboarding()
         } else if let nextStep = currentStep.next(in: orderedSteps) {
             isMovingForward = true
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+            withAnimation(stepAnimation) {
                 currentStep = nextStep
             }
         }
@@ -1156,7 +1162,7 @@ struct OnboardingView: View {
     private func goBack() {
         guard let previous = currentStep.previous(in: orderedSteps) else { return }
         isMovingForward = false
-        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+        withAnimation(stepAnimation) {
             currentStep = previous
         }
     }

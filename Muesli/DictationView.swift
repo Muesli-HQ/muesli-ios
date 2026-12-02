@@ -1286,7 +1286,7 @@ private extension SyncOrigin {
     var systemImage: String {
         switch self {
         case .thisIPhone:
-            "iphone"
+            DeviceKind.symbol
         case .fromMac:
             "macbook"
         }

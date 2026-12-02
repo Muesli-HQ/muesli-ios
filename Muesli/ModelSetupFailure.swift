@@ -16,7 +16,7 @@ struct ModelSetupFailure {
             if (current.domain == NSCocoaErrorDomain && current.code == NSFileWriteOutOfSpaceError)
                 || (current.domain == NSPOSIXErrorDomain && current.code == 28) {
                 return .init(status: "More storage needed",
-                             detail: "Free up space in iPhone Settings, then retry setup. Downloaded model files are kept.")
+                             detail: "Free up space in \(DeviceKind.name) Settings, then retry setup. Downloaded model files are kept.")
             }
             if current.domain == NSURLErrorDomain {
                 isNetworkFailure = isNetworkFailure || [NSURLErrorNotConnectedToInternet,
@@ -41,7 +41,7 @@ enum ModelStorageError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .insufficientSpace(let required, let available):
-            "Model setup needs about \(ByteCountFormatter.string(fromByteCount: required, countStyle: .decimal)) of free space; \(ByteCountFormatter.string(fromByteCount: available, countStyle: .decimal)) is available. Free up space in iPhone Settings or choose a smaller model, then retry setup."
+            "Model setup needs about \(ByteCountFormatter.string(fromByteCount: required, countStyle: .decimal)) of free space; \(ByteCountFormatter.string(fromByteCount: available, countStyle: .decimal)) is available. Free up space in \(DeviceKind.name) Settings or choose a smaller model, then retry setup."
         }
     }
 }

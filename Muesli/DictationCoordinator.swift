@@ -6708,7 +6708,7 @@ final class DictationCoordinator {
         } else if stage == "Decode audio" {
             audioImportError = "This audio could not be decoded. Try exporting it as M4A or WAV."
         } else if stage == "Choose file" || stage == "Copy from Files" {
-            audioImportError = "Couldn’t read this file from Files. Download it to On My iPhone, then try again."
+            audioImportError = "Couldn’t read this file from Files. Download it to On My \(DeviceKind.name), then try again."
         } else {
             audioImportError = "Couldn’t finish importing the audio. Your source file is unchanged."
         }

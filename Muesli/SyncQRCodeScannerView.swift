@@ -108,7 +108,7 @@ struct SyncQRCodeScannerView: View {
             permissionSurface(
                 icon: "exclamationmark.triangle",
                 title: "Camera unavailable",
-                detail: "Use the iPhone Camera app to scan the setup QR instead.",
+                detail: "Use the Camera app to scan the setup QR instead.",
                 buttonTitle: "Done"
             ) {
                 dismiss()

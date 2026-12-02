@@ -334,7 +334,7 @@ private struct KeyboardHandoffOverlay: View {
                         .font(MuesliTheme.title2())
                         .foregroundStyle(MuesliTheme.textPrimary)
 
-                    Text(coordinator.isRecording ? "iPhone Microphone" : "Preparing text for the keyboard")
+                    Text(coordinator.isRecording ? "\(DeviceKind.name) Microphone" : "Preparing text for the keyboard")
                         .font(MuesliTheme.callout())
                         .foregroundStyle(MuesliTheme.textSecondary)
                 }

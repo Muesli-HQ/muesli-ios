@@ -14,7 +14,7 @@ enum RecordingMicrophonePreference: String, CaseIterable, Identifiable {
         case .automatic:
             "Automatic"
         case .builtIn:
-            "iPhone Microphone"
+            "\(DeviceKind.name) Microphone"
         case .bluetooth:
             "AirPods / Bluetooth"
         case .external:
@@ -25,7 +25,7 @@ enum RecordingMicrophonePreference: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .automatic:
-            "Uses AirPods or Bluetooth when connected, otherwise falls back to iPhone."
+            "Uses AirPods or Bluetooth when connected, otherwise falls back to the \(DeviceKind.name) microphone."
         case .builtIn:
             "Records from this \(DeviceKind.name) even when headphones are connected."
         case .bluetooth:

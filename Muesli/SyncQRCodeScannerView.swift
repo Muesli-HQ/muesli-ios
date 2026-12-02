@@ -145,11 +145,13 @@ struct SyncQRCodeScannerView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
                         .foregroundStyle(.white)
-                        .background(MuesliTheme.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                        .muesliProminentGlass(
+                            RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                            tint: MuesliTheme.accent
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MuesliPressableButtonStyle())
             }
             .padding(MuesliTheme.spacing16)
         }

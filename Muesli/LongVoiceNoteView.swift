@@ -828,10 +828,12 @@ struct LongVoiceNoteView: View {
                             .font(MuesliTheme.headline())
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(MuesliTheme.accent)
-                            .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))
+                            .muesliProminentGlass(
+                                RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                                tint: MuesliTheme.accent
+                            )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MuesliPressableButtonStyle())
                 }
 
                 if session?.audioFileName != nil {
@@ -874,11 +876,13 @@ struct LongVoiceNoteView: View {
                 .font(MuesliTheme.headline())
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, minHeight: 54)
-                .background(MuesliTheme.accent)
-                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
+                .muesliProminentGlass(
+                    RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                    tint: MuesliTheme.accent
+                )
                 .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MuesliPressableButtonStyle())
         .padding(.horizontal, MuesliTheme.spacing20)
         .padding(.vertical, MuesliTheme.spacing12)
         .background(.ultraThinMaterial)

@@ -3,6 +3,7 @@ import CloudKit
 import SwiftUI
 
 struct SettingsView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var coordinator: DictationCoordinator
     var openSyncPrivacyRequest: UUID?
     var openInputRequest: UUID?
@@ -143,6 +144,7 @@ struct SettingsView: View {
                 }
                 .padding(MuesliTheme.spacing20)
             }
+            .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: MuesliTheme.spacing16) {
@@ -201,8 +203,11 @@ struct SettingsView: View {
                 Label("Settings", systemImage: "chevron.left")
                     .font(MuesliTheme.headline())
                     .foregroundStyle(MuesliTheme.accent)
+                    .padding(.horizontal, MuesliTheme.spacing16)
+                    .frame(height: 44)
+                    .muesliGlassButton(cornerRadius: 22)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MuesliPressableButtonStyle())
 
             VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
                 Text(section.title)
@@ -469,11 +474,9 @@ struct SettingsView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(MuesliTheme.destructive)
                         .frame(width: 36, height: 36)
-                        .background(MuesliTheme.destructive.opacity(0.10))
-                        .clipShape(Circle())
-                        .contentShape(Circle())
+                        .muesliGlassButton(cornerRadius: 22, tint: MuesliTheme.destructive)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MuesliPressableButtonStyle())
                 .disabled(!coordinator.canRemoveDownloadedModels)
                 .accessibilityLabel("Remove \(model.displayName)")
                 .accessibilityIdentifier("model.remove.\(model.rawValue)")
@@ -534,11 +537,9 @@ struct SettingsView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
                         .foregroundStyle(MuesliTheme.accent)
-                        .background(MuesliTheme.accentSubtle)
-                        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                        .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.accent)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MuesliPressableButtonStyle())
 
                 Button {
                     coordinator.syncICloudTextIfEnabled(reason: "settings_manual")
@@ -548,11 +549,13 @@ struct SettingsView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
                         .foregroundStyle(iCloudSyncEnabled ? .white : MuesliTheme.textTertiary)
-                        .background(iCloudSyncEnabled ? MuesliTheme.accent : MuesliTheme.surfacePrimary)
-                        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                        .muesliProminentGlass(
+                            RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                            tint: iCloudSyncEnabled ? MuesliTheme.accent : MuesliTheme.surfacePrimary
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MuesliPressableButtonStyle())
                 .disabled(!iCloudSyncEnabled)
 
                 Text(appleSyncStatusText ?? appleSyncSnapshot.detail)
@@ -613,11 +616,13 @@ struct SettingsView: View {
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
                             .foregroundStyle(.white)
-                            .background(chatGPTSignedIn ? MuesliTheme.success : MuesliTheme.accent)
-                            .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
-                            .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
+                            .muesliProminentGlass(
+                                RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                                tint: chatGPTSignedIn ? MuesliTheme.success : MuesliTheme.accent
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MuesliPressableButtonStyle())
                     .disabled(!meetingSummariesEnabled)
 
                     SettingsModelPickerRow(
@@ -1067,7 +1072,7 @@ private struct SettingsSectionRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MuesliPressableButtonStyle(scale: 0.98))
     }
 }
 
@@ -1105,7 +1110,7 @@ private struct SettingsNavigationRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MuesliPressableButtonStyle(scale: 0.98))
     }
 }
 
@@ -1357,6 +1362,7 @@ private struct SettingsAppearanceModePicker: View {
 }
 
 private struct SettingsAccentThemePicker: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selection: String
 
     private var selectedTheme: MuesliAccentTheme {
@@ -1385,9 +1391,9 @@ private struct SettingsAccentThemePicker: View {
                     Button {
                         selection = theme.rawValue
                     } label: {
-                        MuesliTheme.color(for: theme)
+                        Color.clear
                             .frame(width: 44, height: 44)
-                            .clipShape(Circle())
+                            .muesliProminentGlass(Circle(), tint: MuesliTheme.color(for: theme))
                             .overlay {
                                 Circle()
                                     .strokeBorder(
@@ -1400,13 +1406,16 @@ private struct SettingsAccentThemePicker: View {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 14, weight: .bold))
                                         .foregroundStyle(.white)
+                                        .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
                                 }
                             }
+                            .animation(.spring(response: 0.3, dampingFraction: 0.6), value: selectedTheme)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MuesliPressableButtonStyle(scale: 0.9))
                     .accessibilityLabel("\(theme.label) accent")
                 }
             }
+            .sensoryFeedback(.selection, trigger: selection)
         }
         .onAppear(perform: normalizeSelectionIfNeeded)
         .onChange(of: selection) { _, _ in

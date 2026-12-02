@@ -2,12 +2,25 @@ import SwiftUI
 
 struct RootView: View {
     @Bindable var coordinator: DictationCoordinator
-    @State private var selectedSection: AppSection = .dictations
+    @State private var selectedSection: AppSection = RootView.initialSection
     @State private var showsHistorySearch = false
     @State private var isDrawerOpen = false
     @AppStorage(MuesliPreferences.appearanceModeKey) private var appearanceMode = MuesliAppearanceMode.system.rawValue
     @AppStorage(MuesliPreferences.accentThemeKey) private var accentTheme = MuesliAccentTheme.blue.rawValue
     @AppStorage(MuesliPreferences.pinnedSectionsKey) private var pinnedSectionsStorage = AppSection.defaultPinnedStorage
+
+    /// Debug builds accept `--muesli-ui-testing-section=<meetings|settings|...>`
+    /// so simulator screenshots and UI tests can open a tab directly.
+    private static var initialSection: AppSection {
+        #if DEBUG
+        let prefix = "--muesli-ui-testing-section="
+        if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }),
+           let section = AppSection(rawValue: String(argument.dropFirst(prefix.count))) {
+            return section
+        }
+        #endif
+        return .dictations
+    }
 
     var body: some View {
         Group {
@@ -119,19 +132,21 @@ struct RootView: View {
                 }
                 .background(MuesliTheme.backgroundBase)
             } else {
-                VStack(spacing: 0) {
-                    pagedSectionContent
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    MuesliTabSwitcher(
-                        selectedSection: $selectedSection,
-                        pinnedSections: pinnedSections
-                    )
-                        .padding(.horizontal, MuesliTheme.Navigation.horizontalInset)
-                        .padding(.bottom, MuesliTheme.spacing8)
-                        .padding(.top, MuesliTheme.spacing4)
-                        .background(MuesliTheme.backgroundBase)
-                }
+                // The tab bar floats over the content so lists scroll beneath
+                // its glass instead of stopping at an opaque strip.
+                pagedSectionContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentMargins(.bottom, MuesliTheme.Navigation.floatingBarClearance, for: .scrollContent)
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .overlay(alignment: .bottom) {
+                        MuesliTabSwitcher(
+                            selectedSection: $selectedSection,
+                            pinnedSections: pinnedSections
+                        )
+                            .padding(.horizontal, MuesliTheme.Navigation.horizontalInset)
+                            .padding(.bottom, MuesliTheme.spacing8)
+                            .padding(.top, MuesliTheme.spacing4)
+                    }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     compactHeader
                 }
@@ -479,6 +494,7 @@ private struct MuesliTabSwitcher: View {
                             Image(systemName: section.icon)
                                 .font(.system(size: 17, weight: .semibold))
                                 .symbolRenderingMode(.monochrome)
+                                .symbolEffect(.bounce, value: isSelected)
                                 .frame(height: 20)
 
                             Text(section.title)
@@ -508,6 +524,7 @@ private struct MuesliTabSwitcher: View {
                 }
             }
             .padding(MuesliTheme.Navigation.containerPadding)
+            .sensoryFeedback(.selection, trigger: selectedSection)
             .muesliNavigationGlassSurface(
                 cornerRadius: MuesliTheme.Navigation.containerCornerRadius
             )

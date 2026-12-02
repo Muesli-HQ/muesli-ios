@@ -34,6 +34,7 @@ struct DictationView: View {
     @State private var dashboardStats = DictationDashboardStats.empty
     @State private var navigationPath = NavigationPath()
     @State private var captureMode: DashboardCaptureMode = .quickNote
+    @Namespace private var recordControlsNamespace
     @State private var isActionButtonOnboardingPresented = false
 
     var body: some View {
@@ -159,7 +160,7 @@ struct DictationView: View {
             .background(MuesliTheme.backgroundRaised, in: RoundedRectangle(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(MuesliTheme.surfaceBorder) }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MuesliPressableButtonStyle())
         .accessibilityIdentifier("dictation.actionButtonInvitation")
     }
 
@@ -348,7 +349,7 @@ struct DictationView: View {
                     VoiceNoteLiveTranscriptRegion(liveState: coordinator.voiceNoteLiveState)
                 }
 
-                Group {
+                MuesliGlassGroup(spacing: MuesliTheme.spacing24) {
                     if coordinator.isRecording {
                         HStack(spacing: MuesliTheme.spacing24) {
                             Button(role: .destructive) {
@@ -357,10 +358,13 @@ struct DictationView: View {
                                 VoiceNoteRecordingActionLabel(
                                     title: "Discard",
                                     systemImage: "xmark",
-                                    color: MuesliTheme.destructive
+                                    color: MuesliTheme.destructive,
+                                    glassID: "discard",
+                                    namespace: recordControlsNamespace
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(MuesliPressableButtonStyle(scale: 0.92))
+                            .transition(.scale(scale: 0.6).combined(with: .opacity))
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("Discard Recording")
                             .accessibilityAddTraits(.isButton)
@@ -372,10 +376,13 @@ struct DictationView: View {
                                 VoiceNoteRecordingActionLabel(
                                     title: "Stop Recording",
                                     systemImage: "stop.fill",
-                                    color: MuesliTheme.recordingStop
+                                    color: MuesliTheme.recordingStop,
+                                    glassID: "primary",
+                                    namespace: recordControlsNamespace,
+                                    pulses: true
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(MuesliPressableButtonStyle(scale: 0.92))
                             .sensoryFeedback(.impact, trigger: coordinator.isRecording)
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("Stop Recording")
@@ -390,10 +397,12 @@ struct DictationView: View {
                             VoiceNoteRecordingActionLabel(
                                 title: "Stop Transcription",
                                 systemImage: "stop.fill",
-                                color: MuesliTheme.accent
+                                color: MuesliTheme.accent,
+                                glassID: "primary",
+                                namespace: recordControlsNamespace
                             )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MuesliPressableButtonStyle(scale: 0.92))
                         .accessibilityLabel("Stop Transcription")
                         .accessibilityHint("Keeps your recording so you can retry later")
                         .accessibilityIdentifier("dictation.stopTranscriptionButton")
@@ -406,10 +415,12 @@ struct DictationView: View {
                                 systemImage: dictationButtonIcon,
                                 color: statusColor,
                                 isStopState: false,
-                                isDisabled: isDictationButtonDisabled
+                                isDisabled: isDictationButtonDisabled,
+                                glassID: "primary",
+                                namespace: recordControlsNamespace
                             )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MuesliPressableButtonStyle())
                         .disabled(isDictationButtonDisabled)
                         .sensoryFeedback(.impact, trigger: coordinator.isRecording)
                         .accessibilityElement(children: .ignore)
@@ -419,6 +430,8 @@ struct DictationView: View {
                     }
                 }
                 .padding(.top, 0)
+                .animation(.spring(response: 0.42, dampingFraction: 0.78), value: coordinator.isRecording)
+                .animation(.spring(response: 0.42, dampingFraction: 0.78), value: coordinator.canStopVoiceNoteTranscription)
 
                 if shouldShowKeyboardSetupRow && !shouldHideKeyboardSetupRowForMockPreview {
                     keyboardShortcutRow
@@ -961,6 +974,8 @@ private struct DictationHomeStatTile: View {
                 Text(value)
                     .font(MuesliTheme.font(size: 21, weight: .semibold, relativeTo: .title3))
                     .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(.snappy, value: value)
                     .minimumScaleFactor(0.76)
                     .lineLimit(1)
                     .foregroundStyle(MuesliTheme.textPrimary)
@@ -1086,11 +1101,15 @@ private struct VoiceNoteRecordButtonLabel: View {
     let color: Color
     let isStopState: Bool
     let isDisabled: Bool
+    var glassID: String? = nil
+    var namespace: Namespace.ID? = nil
 
     var body: some View {
-        HStack(spacing: MuesliTheme.spacing12) {
+        let shape = RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous)
+        let label = HStack(spacing: MuesliTheme.spacing12) {
             Image(systemName: systemImage)
                 .font(.system(size: 20, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
             Text(title)
                 .font(MuesliTheme.headline())
                 .multilineTextAlignment(.center)
@@ -1099,9 +1118,20 @@ private struct VoiceNoteRecordButtonLabel: View {
         .padding(.horizontal, MuesliTheme.spacing20)
         .padding(.vertical, MuesliTheme.spacing16)
         .frame(maxWidth: .infinity, minHeight: 56)
-        .background(isDisabled ? MuesliTheme.surfacePrimary : (isStopState ? MuesliTheme.recordingStop : color),
-                    in: RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
+
+        Group {
+            if isDisabled {
+                label.background(MuesliTheme.surfacePrimary, in: shape)
+            } else {
+                label.muesliProminentGlass(
+                    shape,
+                    tint: isStopState ? MuesliTheme.recordingStop : color,
+                    id: glassID,
+                    in: namespace
+                )
+            }
+        }
+        .contentShape(shape)
     }
 }
 
@@ -1109,19 +1139,18 @@ private struct VoiceNoteRecordingActionLabel: View {
     let title: String
     let systemImage: String
     let color: Color
+    var glassID: String? = nil
+    var namespace: Namespace.ID? = nil
+    var pulses = false
 
     var body: some View {
         VStack(spacing: MuesliTheme.spacing8) {
             Image(systemName: systemImage)
                 .font(.system(size: 21, weight: .bold))
                 .foregroundStyle(.white)
+                .symbolEffect(.pulse, options: .repeating, isActive: pulses)
                 .frame(width: 64, height: 64)
-                .background(color, in: Circle())
-                .overlay {
-                    Circle()
-                        .strokeBorder(.white.opacity(0.16), lineWidth: 1)
-                }
-
+                .muesliProminentGlass(Circle(), tint: color, id: glassID, in: namespace)
 
             Text(title)
                 .font(MuesliTheme.captionMedium())
@@ -1275,6 +1304,7 @@ private extension SyncOrigin {
 
 private struct DictationSourceFilterPicker: View {
     @Binding var selection: DictationSourceFilter
+    @Namespace private var selectionNamespace
 
     var body: some View {
         HStack(spacing: MuesliTheme.spacing4) {
@@ -1291,8 +1321,13 @@ private struct DictationSourceFilterPicker: View {
                         .minimumScaleFactor(0.82)
                         .frame(maxWidth: .infinity)
                         .frame(height: 32)
-                        .background(selection == filter ? MuesliTheme.accent.opacity(0.13) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))
+                        .background {
+                            if selection == filter {
+                                RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous)
+                                    .fill(MuesliTheme.accent.opacity(0.13))
+                                    .matchedGeometryEffect(id: "dictationSourceFilter.selection", in: selectionNamespace)
+                            }
+                        }
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
                         .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))

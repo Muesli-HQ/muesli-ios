@@ -117,6 +117,8 @@ enum MuesliTheme {
         static let containerPadding: CGFloat = 5
         static let containerCornerRadius: CGFloat = 18
         static let selectionCornerRadius: CGFloat = 12
+        /// Bottom space content keeps clear of the floating tab bar.
+        static let floatingBarClearance: CGFloat = 72
     }
 
     static func color(for accent: MuesliAccentTheme) -> Color {
@@ -269,26 +271,38 @@ extension View {
     }
 }
 
-// Shared surface names remain stable for existing callers. Content cards are
-// opaque, so text contrast does not depend on the content scrolling behind them.
+// Content cards stay opaque so text contrast never depends on what scrolls
+// behind them. Controls that float above content (navigation, icon buttons,
+// the record button) use Liquid Glass on iOS 26 and a material fallback before.
 private struct MuesliNavigationGlassSurfaceModifier: ViewModifier {
     let cornerRadius: CGFloat
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .background(MuesliTheme.backgroundRaised, in: shape)
-            .overlay(shape.strokeBorder(MuesliTheme.surfaceBorder, lineWidth: 0.5))
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.muesliMaterialFallback(in: shape)
+        }
+        #else
+        content.muesliMaterialFallback(in: shape)
+        #endif
     }
 }
 
+/// The selected tab's highlight. It shares one geometry id, so it slides
+/// between tabs instead of fading in place.
 private struct MuesliNavigationSelectionModifier: ViewModifier {
     let isSelected: Bool
     let tint: Color
     let namespace: Namespace.ID
     func body(content: Content) -> some View {
         content.background {
-            RoundedRectangle(cornerRadius: MuesliTheme.Navigation.selectionCornerRadius, style: .continuous)
-                .fill(isSelected ? tint.opacity(0.12) : .clear)
+            if isSelected {
+                RoundedRectangle(cornerRadius: MuesliTheme.Navigation.selectionCornerRadius, style: .continuous)
+                    .fill(tint.opacity(0.16))
+                    .matchedGeometryEffect(id: "muesli.navigation.selection", in: namespace)
+            }
         }
     }
 }
@@ -309,11 +323,99 @@ private struct MuesliGlassButtonModifier: ViewModifier {
     let cornerRadius: CGFloat
     let tint: Color?
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: min(cornerRadius, MuesliTheme.cornerMedium), style: .continuous)
-        content
-            .background((tint ?? MuesliTheme.accent).opacity(0.10), in: shape)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        // The whole frame stays tappable, so a circular button still responds
+        // in its corners.
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(.regular.tint((tint ?? MuesliTheme.accent).opacity(0.12)).interactive(), in: shape)
+                .contentShape(Rectangle())
+        } else {
+            content.muesliMaterialFallback(in: shape).contentShape(Rectangle())
+        }
+        #else
+        content.muesliMaterialFallback(in: shape).contentShape(Rectangle())
+        #endif
+    }
+}
+
+/// A filled control that is tinted glass on iOS 26. Controls sharing a
+/// namespace inside a `MuesliGlassGroup` morph into each other when one
+/// replaces another (the record button becoming Discard and Stop).
+private struct MuesliProminentGlassModifier<S: Shape>: ViewModifier {
+    let shape: S
+    let tint: Color
+    let glassID: String?
+    let namespace: Namespace.ID?
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if let glassID, let namespace {
+                content
+                    .glassEffect(.regular.tint(tint).interactive(), in: shape)
+                    .glassEffectID(glassID, in: namespace)
+            } else {
+                content.glassEffect(.regular.tint(tint).interactive(), in: shape)
+            }
+        } else {
+            content.background(tint, in: shape)
+        }
+        #else
+        content.background(tint, in: shape)
+        #endif
+    }
+}
+
+extension View {
+    func muesliProminentGlass<S: Shape>(
+        _ shape: S,
+        tint: Color,
+        id glassID: String? = nil,
+        in namespace: Namespace.ID? = nil
+    ) -> some View {
+        modifier(MuesliProminentGlassModifier(shape: shape, tint: tint, glassID: glassID, namespace: namespace))
+    }
+
+    fileprivate func muesliMaterialFallback<S: InsettableShape>(in shape: S) -> some View {
+        background(.regularMaterial, in: shape)
             .overlay(shape.strokeBorder(MuesliTheme.surfaceBorder, lineWidth: 0.5))
-            .contentShape(shape)
+    }
+}
+
+/// Springs a pressed control down slightly. With Reduce Motion on, it dims
+/// instead so the press is still visible without movement.
+private struct MuesliPressFeedbackModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let isPressed: Bool
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content
+                .opacity(isPressed ? 0.7 : 1)
+                .animation(.easeOut(duration: 0.12), value: isPressed)
+        } else {
+            content
+                .scaleEffect(isPressed ? scale : 1)
+                .animation(.spring(response: 0.28, dampingFraction: 0.62), value: isPressed)
+        }
+    }
+}
+
+extension View {
+    func muesliPressFeedback(isPressed: Bool, scale: CGFloat = 0.97) -> some View {
+        modifier(MuesliPressFeedbackModifier(isPressed: isPressed, scale: scale))
+    }
+}
+
+/// Gives any tappable card or control a soft spring when pressed.
+struct MuesliPressableButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.97
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .muesliPressFeedback(isPressed: configuration.isPressed, scale: scale)
     }
 }
 
@@ -332,7 +434,7 @@ struct MuesliPrimaryButtonStyle: ButtonStyle {
             .foregroundStyle(isEnabled ? MuesliTheme.onAccent : MuesliTheme.textSecondary)
             .background(isEnabled ? accent : MuesliTheme.surfacePrimary,
                         in: RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
-            .opacity(configuration.isPressed ? 0.8 : 1)
+            .muesliPressFeedback(isPressed: configuration.isPressed, scale: 0.97)
     }
 }
 

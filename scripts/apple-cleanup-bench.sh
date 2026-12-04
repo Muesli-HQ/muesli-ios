@@ -51,9 +51,18 @@ if [[ "$FRESH" -eq 1 ]]; then
   rm -f "$empty"
 fi
 
-echo "Launching the benchmark. Keep the phone unlocked with MuesliDev open."
-xcrun devicectl device process launch --device "$DEVICE_ID" --terminate-existing \
-  "$BUNDLE_ID" --muesli-apple-cleanup-bench >/dev/null
+echo "Launching the benchmark. Unlock the phone and keep MuesliDev open."
+# A locked phone refuses the launch, so keep trying for up to 30 minutes.
+for attempt in $(seq 1 120); do
+  if xcrun devicectl device process launch --device "$DEVICE_ID" --terminate-existing \
+    "$BUNDLE_ID" --muesli-apple-cleanup-bench >/dev/null 2>&1; then
+    echo "$(date +%H:%M:%S) launched"
+    break
+  fi
+  [[ "$attempt" -eq 120 ]] && { echo "Phone stayed locked; giving up." >&2; exit 1; }
+  [[ "$attempt" -eq 1 ]] && echo "Phone is locked; waiting for it to be unlocked…"
+  sleep 15
+done
 
 while true; do
   sleep 30

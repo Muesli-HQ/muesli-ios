@@ -180,9 +180,62 @@ struct AppleCleanupResult: Sendable {
     var fallbackReason: String?
 }
 
+/// The user's choice to clean dictation with Apple Intelligence. Stored in the
+/// App Group so the keyboard extension sees the same value as the app.
+enum AppleIntelligenceCleanupPreferences {
+    static let enabledKey = "muesli.cleanup.appleIntelligence.enabled"
+
+    static func isEnabled(in defaults: UserDefaults? = InKeyboardDictationPreferences.sharedDefaults) -> Bool {
+        defaults?.bool(forKey: enabledKey) ?? false
+    }
+}
+
 /// Runs dictation cleanup on Apple's on-device model (Foundation Models).
 @MainActor
 enum AppleIntelligenceCleaner {
+    /// Longest we hold back a dictation for cleanup before using the raw text.
+    static let timeout: Duration = .seconds(8)
+
+    /// Cleans `text` when the user turned cleanup on and the model is ready.
+    /// Returns nil when cleanup is off or can't run, so the caller keeps its
+    /// text. Records the time and outcome (never the text) in diagnostics.
+    static func cleanIfEnabled(_ text: String, source: String) async -> AppleCleanupResult? {
+        guard AppleIntelligenceCleanupPreferences.isEnabled(),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard isAvailable else {
+            KeyboardDiagnosticsLog.record("cleanup.apple", ["source": source, "outcome": "unavailable"])
+            return nil
+        }
+        let result = await cleanWithTimeout(text, prompt: .adapted)
+        KeyboardDiagnosticsLog.record("cleanup.apple", [
+            "source": source,
+            "ms": String(Int(result.seconds * 1_000)),
+            "outcome": result.fallbackReason.map { String($0.prefix(40)) } ?? "used",
+            "chars_in": String(text.count),
+            "chars_out": String(result.text.count),
+        ])
+        return result
+    }
+
+    /// Like `clean`, but gives up after `timeout` and returns the input.
+    static func cleanWithTimeout(_ text: String, appContext: String? = nil, prompt: AppleCleanupPrompt) async -> AppleCleanupResult {
+        let race = CleanupRace()
+        return await withCheckedContinuation { continuation in
+            let work = Task { @MainActor in
+                let result = await clean(text, appContext: appContext, prompt: prompt)
+                race.finish(result, continuation)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                let seconds = Double(timeout.components.seconds)
+                if race.finish(AppleCleanupResult(text: text, rawOutput: nil, seconds: seconds,
+                                                  fallbackReason: "timeout"), continuation) {
+                    work.cancel()
+                }
+            }
+        }
+    }
+
     /// A short description of whether the model can be used right now.
     static var availabilitySummary: String {
         #if canImport(FoundationModels)
@@ -254,5 +307,19 @@ enum AppleIntelligenceCleaner {
         #else
         return AppleCleanupResult(text: text, rawOutput: nil, seconds: 0, fallbackReason: "not built")
         #endif
+    }
+}
+
+/// Resumes a continuation once, for whichever of cleanup or the timeout ends first.
+@MainActor
+private final class CleanupRace {
+    private var isFinished = false
+
+    @discardableResult
+    func finish(_ result: AppleCleanupResult, _ continuation: CheckedContinuation<AppleCleanupResult, Never>) -> Bool {
+        guard !isFinished else { return false }
+        isFinished = true
+        continuation.resume(returning: result)
+        return true
     }
 }

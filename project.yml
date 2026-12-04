@@ -191,6 +191,9 @@ targets:
       - package: FluidAudio
       - package: WhisperKit
       - sdk: libsqlite3.tbd
+      # Apple Intelligence cleanup needs iOS 26; weak so iOS 17-25 still launch.
+      - sdk: FoundationModels.framework
+        weak: true
 
   MuesliDevKeyboard:
     type: app-extension
@@ -217,6 +220,9 @@ targets:
       - package: FluidAudio
       - package: WhisperKit
       - sdk: libsqlite3.tbd
+      # Apple Intelligence cleanup needs iOS 26; weak so iOS 17-25 still launch.
+      - sdk: FoundationModels.framework
+        weak: true
 
   MuesliTests:
     type: bundle.unit-test

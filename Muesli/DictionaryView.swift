@@ -18,6 +18,8 @@ struct DictionaryView: View {
 struct DictionarySettingsContent: View {
     @AppStorage(MuesliPreferences.fillerWordRemovalKey) private var fillerWordRemoval = true
     @AppStorage(MuesliPreferences.customDictionaryKey) private var customDictionary = true
+    @AppStorage(AppleIntelligenceCleanupPreferences.enabledKey, store: InKeyboardDictationPreferences.sharedDefaults)
+    private var appleIntelligenceCleanup = false
     @State private var customWords: [CustomWord] = []
     @State private var newWord = ""
     @State private var newReplacement = ""
@@ -59,6 +61,14 @@ struct DictionarySettingsContent: View {
         MuesliSurface {
             VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
                 DictionaryToggleRow(
+                    icon: "apple.intelligence",
+                    title: "Apple Intelligence Cleanup (Beta)",
+                    detail: appleIntelligenceCleanupDetail,
+                    isOn: $appleIntelligenceCleanup
+                )
+                .disabled(!AppleIntelligenceCleaner.isAvailable && !appleIntelligenceCleanup)
+                Divider().overlay(MuesliTheme.surfaceBorder)
+                DictionaryToggleRow(
                     icon: "text.word.spacing",
                     title: "Remove Filler Words",
                     detail: "Remove common speech fillers before voice notes and meeting transcripts are saved.",
@@ -74,6 +84,14 @@ struct DictionarySettingsContent: View {
             }
             .padding(MuesliTheme.spacing16)
         }
+    }
+
+    private var appleIntelligenceCleanupDetail: String {
+        let summary = "Fix punctuation, spoken corrections and lists on this \(DeviceKind.name) after you dictate."
+        guard AppleIntelligenceCleaner.isAvailable else {
+            return summary + " \(AppleIntelligenceCleaner.availabilitySummary)."
+        }
+        return summary
     }
 
     private var dictionaryPanel: some View {

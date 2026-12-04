@@ -3035,6 +3035,19 @@ final class DictationCoordinator {
         TranscriptPostProcessor(store: store).process(text)
     }
 
+    /// Cleans a finished dictation with Apple Intelligence when the user turned
+    /// it on. Any failure, refusal or timeout keeps `text` unchanged.
+    private func cleanUpTranscript(_ text: String, source: String) async -> String {
+        guard AppleIntelligenceCleanupPreferences.isEnabled() else { return text }
+        statusText = "Cleaning up"
+        guard let result = await AppleIntelligenceCleaner.cleanIfEnabled(text, source: source),
+              result.fallbackReason == nil else { return text }
+        // The model can respell names, so the user's dictionary has the last word.
+        guard MuesliPreferences.customDictionaryEnabled,
+              let customWords = try? store.customWords(), !customWords.isEmpty else { return result.text }
+        return CustomWordMatcher.apply(text: result.text, customWords: customWords)
+    }
+
     func copyToClipboard(_ result: DictationResult) {
         UIPasteboard.general.string = result.text
         clipboardStatusText = "Copied"
@@ -5705,7 +5718,7 @@ final class DictationCoordinator {
                     )
                 }
 
-                let text: String
+                let transcribedText: String
                 if realtimeText.isEmpty {
                     let outcome = try await runKeyboardTranscriptionJob(
                         audioURL: audioURL,
@@ -5715,10 +5728,14 @@ final class DictationCoordinator {
                     guard case .completed(let rawText) = outcome else {
                         throw VoiceNoteRetryError.timeout
                     }
-                    text = postProcessTranscript(rawText)
+                    transcribedText = postProcessTranscript(rawText)
                 } else {
-                    text = realtimeText
+                    transcribedText = realtimeText
                 }
+                let text = await cleanUpTranscript(
+                    transcribedText,
+                    source: startedFromKeyboard ? "keyboard_handoff" : "voice_note"
+                )
                 if let currentSession = activeSession ?? session {
                     guard let lifecycleRunnerID,
                           isCurrentVoiceNoteLifecycle(

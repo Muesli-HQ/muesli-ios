@@ -5,6 +5,9 @@ struct AboutSettingsContent: View {
     private let libraries = OpenSourceLibrary.all
 
     @State private var copiedDiagnostics = false
+    #if DEBUG
+    @State private var isAppleCleanupPresented = false
+    #endif
 
     /// Stays under the 64 KiB at which cross-device copies have been cut.
     private static let reportByteLimit = 60_000
@@ -72,6 +75,29 @@ struct AboutSettingsContent: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    #if DEBUG
+                    Divider().overlay(MuesliTheme.surfaceBorder)
+                    Button {
+                        isAppleCleanupPresented = true
+                    } label: {
+                        HStack(spacing: MuesliTheme.spacing12) {
+                            Image(systemName: "apple.intelligence")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(MuesliTheme.accent)
+                                .frame(width: 22)
+                            Text("Try Apple Intelligence cleanup")
+                                .font(MuesliTheme.headline())
+                                .foregroundStyle(MuesliTheme.textPrimary)
+                            Spacer()
+                            Text("Debug")
+                                .font(MuesliTheme.callout())
+                                .foregroundStyle(MuesliTheme.textSecondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .sheet(isPresented: $isAppleCleanupPresented) { AppleCleanupPlaygroundView() }
+                    #endif
                     Divider().overlay(MuesliTheme.surfaceBorder)
                     Link(destination: sourceURL) {
                         HStack(spacing: MuesliTheme.spacing12) {

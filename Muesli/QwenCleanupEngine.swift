@@ -24,6 +24,9 @@ actor QwenCleanupEngine {
 
     private var container: ModelContainer?
     private var loadedFrom: URL?
+    /// The model's state after reading the fixed instructions that start
+    /// every prompt, so each cleanup only processes the dictated text.
+    private var prefix: PrefixCache?
 
     /// Longest generation, in tokens. Matches macOS.
     private let maxTokens = 1024
@@ -31,6 +34,7 @@ actor QwenCleanupEngine {
     func unload() {
         container = nil
         loadedFrom = nil
+        prefix = nil
         MLX.Memory.clearCache()
     }
 
@@ -44,39 +48,77 @@ actor QwenCleanupEngine {
         }
     }
 
+    /// Loads the model and reads the fixed instructions, if not done yet.
+    nonisolated static func prepare(directory: URL, onCPU: Bool) async throws {
+        try await Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
+            try await shared.prepare(directory: directory)
+        }
+    }
+
+    private func prepare(directory: URL) async throws {
+        let container = try await loadIfNeeded(directory)
+        _ = try await prefixCache(container)
+    }
+
     private func clean(_ text: String, directory: URL, device: String) async throws -> Output {
-            let start = Date()
-            let container = try await loadIfNeeded(directory)
-            let loadSeconds = Date().timeIntervalSince(start)
-            let prompt = TranscriptCleanupPrompt.modelInput(text)
-            let maxTokens = maxTokens
-            let generated = try await container.perform { context in
-                let ids = context.tokenizer.encode(text: prompt, addSpecialTokens: false)
-                let parameters = GenerateParameters(maxTokens: maxTokens, temperature: 0, topK: 1)
-                let stream = try MLXLMCommon.generateTokens(
-                    input: LMInput(tokens: MLXArray(ids)), parameters: parameters, context: context)
-                var tokens: [Int] = []
-                var completion: GenerateCompletionInfo?
-                for await event in stream {
-                    switch event {
-                    case .token(let id): tokens.append(id)
-                    case .info(let info): completion = info
-                    }
-                }
-                try Task.checkCancellation()
-                let raw = context.tokenizer.decode(tokenIds: tokens, skipSpecialTokens: false)
-                return (raw, ids.count, tokens.count, completion?.stopReason == .stop)
+        let start = Date()
+        let container = try await loadIfNeeded(directory)
+        let prefix = try await prefixCache(container)
+        let loadSeconds = Date().timeIntervalSince(start)
+        let prompt = TranscriptCleanupPrompt.modelInput(text)
+        let maxTokens = maxTokens
+        let generated = try await container.perform { context in
+            let ids = context.tokenizer.encode(text: prompt, addSpecialTokens: false)
+            let parameters = GenerateParameters(maxTokens: maxTokens, temperature: 0, topK: 1)
+            // Reuse the instructions' state when the prompt starts with exactly
+            // those tokens; otherwise read the whole prompt.
+            let input: [Int]
+            let cache: [any KVCache]
+            if ids.count > prefix.ids.count, Array(ids.prefix(prefix.ids.count)) == prefix.ids {
+                input = Array(ids[prefix.ids.count...])
+                cache = prefix.cache.map { $0.copy() }
+            } else {
+                input = ids
+                cache = try context.model.newCache(parameters: parameters)
             }
-            let (raw, inputTokens, outputTokens, completed) = generated
-            let verdict = TranscriptCleanupPrompt.check(raw, input: text, generationCompleted: completed)
-            return Output(raw: raw, text: verdict.text, didFallback: verdict.didFallback,
-                          seconds: Date().timeIntervalSince(start), loadSeconds: loadSeconds,
-                          inputTokens: inputTokens, outputTokens: outputTokens, device: device)
+            let stream = try MLXLMCommon.generateTokens(
+                input: LMInput(tokens: MLXArray(input)), cache: cache, parameters: parameters, context: context)
+            var tokens: [Int] = []
+            var completion: GenerateCompletionInfo?
+            for await event in stream {
+                switch event {
+                case .token(let id): tokens.append(id)
+                case .info(let info): completion = info
+                }
+            }
+            try Task.checkCancellation()
+            let raw = context.tokenizer.decode(tokenIds: tokens, skipSpecialTokens: false)
+            return (raw, input.count, tokens.count, completion?.stopReason == .stop)
+        }
+        let (raw, inputTokens, outputTokens, completed) = generated
+        let verdict = TranscriptCleanupPrompt.check(raw, input: text, generationCompleted: completed)
+        return Output(raw: raw, text: verdict.text, didFallback: verdict.didFallback,
+                      seconds: Date().timeIntervalSince(start), loadSeconds: loadSeconds,
+                      inputTokens: inputTokens, outputTokens: outputTokens, device: device)
+    }
+
+    private func prefixCache(_ container: ModelContainer) async throws -> PrefixCache {
+        if let prefix { return prefix }
+        let built = try await container.perform { context in
+            let ids = context.tokenizer.encode(text: TranscriptCleanupPrompt.sharedPrefix, addSpecialTokens: false)
+            let cache = try context.model.newCache(parameters: GenerateParameters())
+            _ = context.model(MLXArray(ids).reshaped(1, -1), cache: cache)
+            eval(cache)
+            return PrefixCache(ids: ids, cache: cache)
+        }
+        prefix = built
+        return built
     }
 
     private func loadIfNeeded(_ directory: URL) async throws -> ModelContainer {
         if let container, loadedFrom == directory { return container }
         container = nil
+        prefix = nil
         let loaded = try await LLMModelFactory.shared.loadContainer(from: directory, using: CleanupTokenizerLoader())
         await loaded.update { context in
             context.configuration.extraEOSTokens.insert(TranscriptCleanupPrompt.stopToken)
@@ -84,6 +126,18 @@ actor QwenCleanupEngine {
         container = loaded
         loadedFrom = directory
         return loaded
+    }
+}
+
+/// Model state after the shared instructions. Only read or copied inside the
+/// engine actor, one cleanup at a time.
+private final class PrefixCache: @unchecked Sendable {
+    let ids: [Int]
+    let cache: [any KVCache]
+
+    init(ids: [Int], cache: [any KVCache]) {
+        self.ids = ids
+        self.cache = cache
     }
 }
 
@@ -173,15 +227,16 @@ enum TranscriptCleaner {
         return output.didFallback ? nil : output.text
     }
 
-    /// Loads the model and runs a tiny cleanup while the user is still
-    /// recording, so the real cleanup doesn't pay for loading.
+    /// Loads the model and reads the fixed instructions while the user is
+    /// still recording, so the real cleanup doesn't pay for either. Does
+    /// nothing once they're ready.
     static func prewarm(for target: TranscriptCleanupPreferences.Target) {
         guard TranscriptCleanupPreferences.isEnabled(for: target), CleanupModelStore.shared.isReady else { return }
         observeMemoryWarnings()
         let onCPU = UIApplication.shared.applicationState != .active
         let directory = CleanupModelStore.shared.directory
         Task.detached(priority: .utility) {
-            _ = try? await QwenCleanupEngine.clean("ok", directory: directory, onCPU: onCPU)
+            try? await QwenCleanupEngine.prepare(directory: directory, onCPU: onCPU)
         }
     }
 

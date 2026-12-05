@@ -25,6 +25,9 @@ enum TranscriptCleanupPrompt {
             + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
     }
 
+    /// The start every model input shares, so its model state can be reused.
+    static let sharedPrefix = "<|im_start|>user\n" + systemPrompt + "\n\n"
+
     static func request(_ text: String, appContext: String?) -> String {
         var context = ""
         if let appContext, !appContext.isEmpty {

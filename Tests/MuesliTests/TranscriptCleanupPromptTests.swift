@@ -8,6 +8,11 @@ final class TranscriptCleanupPromptTests: XCTestCase {
         XCTAssertTrue(input.hasSuffix("Preserve the speaker's original phrasing.\n\nhi noam<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"))
     }
 
+    func testEveryModelInputStartsWithTheSharedPrefix() {
+        XCTAssertTrue(TranscriptCleanupPrompt.modelInput("hi").hasPrefix(TranscriptCleanupPrompt.sharedPrefix))
+        XCTAssertTrue(TranscriptCleanupPrompt.modelInput("hi", appContext: "App: Mail").hasPrefix(TranscriptCleanupPrompt.sharedPrefix))
+    }
+
     func testModelInputIncludesAppContext() {
         let input = TranscriptCleanupPrompt.modelInput("hi noam", appContext: "App: Mail")
         XCTAssertTrue(input.contains("<APP-CONTEXT>\nApp: Mail\n</APP-CONTEXT>\n\nhi noam<|im_end|>"))

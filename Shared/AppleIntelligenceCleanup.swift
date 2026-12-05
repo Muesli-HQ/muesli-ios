@@ -180,13 +180,31 @@ struct AppleCleanupResult: Sendable {
     var fallbackReason: String?
 }
 
-/// The user's choice to clean dictation with Apple Intelligence. Stored in the
-/// App Group so the keyboard extension sees the same value as the app.
-enum AppleIntelligenceCleanupPreferences {
-    static let enabledKey = "muesli.cleanup.appleIntelligence.enabled"
+/// What a finished transcript came from, so cleanup can be switched on for
+/// keyboard dictation and voice notes separately.
+enum AppleCleanupTarget {
+    case dictation
+    case voiceNote
+}
 
-    static func isEnabled(in defaults: UserDefaults? = InKeyboardDictationPreferences.sharedDefaults) -> Bool {
-        defaults?.bool(forKey: enabledKey) ?? false
+/// The user's choices to clean dictations and voice notes. Stored in the App
+/// Group so the keyboard extension sees the same values as the app.
+enum AppleIntelligenceCleanupPreferences {
+    static let dictationKey = "muesli.cleanup.dictation.enabled"
+    static let voiceNotesKey = "muesli.cleanup.voiceNotes.enabled"
+
+    static func key(for target: AppleCleanupTarget) -> String {
+        switch target {
+        case .dictation: dictationKey
+        case .voiceNote: voiceNotesKey
+        }
+    }
+
+    static func isEnabled(
+        for target: AppleCleanupTarget,
+        in defaults: UserDefaults? = InKeyboardDictationPreferences.sharedDefaults
+    ) -> Bool {
+        defaults?.bool(forKey: key(for: target)) ?? false
     }
 }
 
@@ -199,8 +217,12 @@ enum AppleIntelligenceCleaner {
     /// Cleans `text` when the user turned cleanup on and the model is ready.
     /// Returns nil when cleanup is off or can't run, so the caller keeps its
     /// text. Records the time and outcome (never the text) in diagnostics.
-    static func cleanIfEnabled(_ text: String, source: String) async -> AppleCleanupResult? {
-        guard AppleIntelligenceCleanupPreferences.isEnabled(),
+    static func cleanIfEnabled(
+        _ text: String,
+        for target: AppleCleanupTarget,
+        source: String
+    ) async -> AppleCleanupResult? {
+        guard AppleIntelligenceCleanupPreferences.isEnabled(for: target),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         guard isAvailable else {
             KeyboardDiagnosticsLog.record("cleanup.apple", ["source": source, "outcome": "unavailable"])

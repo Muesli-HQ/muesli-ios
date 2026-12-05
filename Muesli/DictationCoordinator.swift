@@ -3037,10 +3037,12 @@ final class DictationCoordinator {
 
     /// Cleans a finished dictation with Apple Intelligence when the user turned
     /// it on. Any failure, refusal or timeout keeps `text` unchanged.
-    private func cleanUpTranscript(_ text: String, source: String) async -> String {
-        guard AppleIntelligenceCleanupPreferences.isEnabled() else { return text }
+    private func cleanUpTranscript(_ text: String, fromKeyboard: Bool) async -> String {
+        let target: AppleCleanupTarget = fromKeyboard ? .dictation : .voiceNote
+        guard AppleIntelligenceCleanupPreferences.isEnabled(for: target) else { return text }
         statusText = "Cleaning up"
-        guard let result = await AppleIntelligenceCleaner.cleanIfEnabled(text, source: source),
+        let source = fromKeyboard ? "keyboard_handoff" : "voice_note"
+        guard let result = await AppleIntelligenceCleaner.cleanIfEnabled(text, for: target, source: source),
               result.fallbackReason == nil else { return text }
         // The model can respell names, so the user's dictionary has the last word.
         guard MuesliPreferences.customDictionaryEnabled,
@@ -5732,10 +5734,7 @@ final class DictationCoordinator {
                 } else {
                     transcribedText = realtimeText
                 }
-                let text = await cleanUpTranscript(
-                    transcribedText,
-                    source: startedFromKeyboard ? "keyboard_handoff" : "voice_note"
-                )
+                let text = await cleanUpTranscript(transcribedText, fromKeyboard: startedFromKeyboard)
                 if let currentSession = activeSession ?? session {
                     guard let lifecycleRunnerID,
                           isCurrentVoiceNoteLifecycle(

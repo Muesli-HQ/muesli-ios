@@ -1473,13 +1473,13 @@ extension KeyboardController {
         guard inKeyboardRequestID == requestID else { return }
         let customWords = (try? store.customWords()) ?? []
         let text = InKeyboardDictationPreferences.postProcess(rawText, customWords: customWords)
-        guard AppleIntelligenceCleanupPreferences.isEnabled(), !text.isEmpty else {
+        guard AppleIntelligenceCleanupPreferences.isEnabled(for: .dictation), !text.isEmpty else {
             deliverInKeyboardDictation(requestID: requestID, text: text, engine: engine)
             return
         }
         statusText = "Cleaning up"
         Task { @MainActor [weak self] in
-            let result = await AppleIntelligenceCleaner.cleanIfEnabled(text, source: "keyboard_inline")
+            let result = await AppleIntelligenceCleaner.cleanIfEnabled(text, for: .dictation, source: "keyboard_inline")
             guard let self, self.inKeyboardRequestID == requestID else { return }
             var cleaned = text
             if let result, result.fallbackReason == nil {

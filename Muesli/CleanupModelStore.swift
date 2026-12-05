@@ -56,8 +56,8 @@ struct CleanupModelRelease: Sendable {
     )
 }
 
-/// Downloads, checks and removes the cleanup model, and publishes its state
-/// for Settings.
+/// Publishes the cleanup model's download state for Settings and the
+/// dictation code. The download itself runs in `CleanupModelDownloader`.
 @MainActor @Observable
 final class CleanupModelStore {
     enum State: Equatable {
@@ -72,14 +72,18 @@ final class CleanupModelStore {
 
     let release = CleanupModelRelease.qwen08V15
     private(set) var state: State
-    private var downloadTask: Task<Void, Never>?
+    private let downloader = CleanupModelDownloader.shared
 
     private init() {
-        state = Self.isInstalled(.qwen08V15) ? .ready : .notDownloaded
+        state = CleanupModelFiles.isInstalled(.qwen08V15) ? .ready : .notDownloaded
+        downloader.onEvent = { event in
+            Task { @MainActor in CleanupModelStore.shared.apply(event) }
+        }
+        downloader.reportCurrentState()
     }
 
     var isReady: Bool { state == .ready }
-    var directory: URL { Self.directory(for: release) }
+    var directory: URL { CleanupModelFiles.directory(for: release) }
 
     var progress: Double {
         guard case .downloading(let received) = state, release.totalBytes > 0 else { return 0 }
@@ -87,134 +91,82 @@ final class CleanupModelStore {
     }
 
     func download() {
-        guard downloadTask == nil, state != .ready else { return }
-        state = .downloading(receivedBytes: 0)
-        let release = release
-        downloadTask = Task { [weak self] in
-            do {
-                try await Self.install(release) { received in
-                    Task { @MainActor in
-                        guard let self, case .downloading = self.state else { return }
-                        self.state = .downloading(receivedBytes: received)
-                    }
-                } verifying: {
-                    Task { @MainActor in self?.state = .verifying }
-                }
-                self?.finish(.ready)
-            } catch is CancellationError {
-                self?.finish(.notDownloaded)
-            } catch let error as URLError where error.code == .cancelled {
-                self?.finish(.notDownloaded)
-            } catch {
-                self?.finish(.failed(Self.message(for: error)))
-            }
+        switch state {
+        case .notDownloaded, .failed:
+            state = .downloading(receivedBytes: 0)
+            downloader.start()
+        case .downloading, .verifying, .ready:
+            break
         }
     }
 
     func cancelDownload() {
-        downloadTask?.cancel()
+        downloader.cancel()
     }
 
     func remove() async {
-        cancelDownload()
+        downloader.cancel()
         await QwenCleanupEngine.shared.unload()
-        try? FileManager.default.removeItem(at: directory)
-        try? FileManager.default.removeItem(at: Self.stagingDirectory(for: release))
+        CleanupModelFiles.removeAll(for: release)
         state = .notDownloaded
     }
 
-    private func finish(_ state: State) {
-        downloadTask = nil
-        self.state = state
-    }
-
-    private static func message(for error: Error) -> String {
-        if let error = error as? URLError {
-            switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost: return "No internet connection. Try again."
-            case .timedOut: return "The download timed out. Try again."
-            default: break
-            }
+    private func apply(_ event: CleanupModelDownloader.Event) {
+        switch event {
+        case .progress(let received):
+            // Late progress after cancel or completion must not reopen the bar.
+            if case .downloading = state { state = .downloading(receivedBytes: received) }
+            else if case .notDownloaded = state { state = .downloading(receivedBytes: received) }
+        case .verifying:
+            state = .verifying
+        case .installed:
+            state = .ready
+        case .cancelled:
+            if state != .ready { state = .notDownloaded }
+        case .failed(let message):
+            if state != .ready { state = .failed(message) }
         }
-        if (error as NSError).code == NSFileWriteOutOfSpaceError { return "Not enough free space." }
-        if error is CleanupModelError { return "The download was damaged. Try again." }
-        return "The download failed. Try again."
     }
+}
 
-    // MARK: - Files
+/// Where the cleanup model lives on disk, and the install check.
+enum CleanupModelFiles {
+    static let markerName = ".muesli-installed"
 
-    nonisolated static func directory(for release: CleanupModelRelease) -> URL {
+    static func directory(for release: CleanupModelRelease) -> URL {
         root.appendingPathComponent(release.folderName, isDirectory: true)
     }
 
-    private nonisolated static func stagingDirectory(for release: CleanupModelRelease) -> URL {
+    /// Checked files collect here until the whole model is present.
+    static func stagingDirectory(for release: CleanupModelRelease) -> URL {
         root.appendingPathComponent(release.folderName + ".partial", isDirectory: true)
     }
 
-    private nonisolated static var root: URL {
+    static var root: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CleanupModels", isDirectory: true)
     }
 
-    private nonisolated static let markerName = ".muesli-installed"
-
     /// Installed means every file is present at its pinned size and the
     /// marker written after a full digest check exists.
-    nonisolated static func isInstalled(_ release: CleanupModelRelease) -> Bool {
+    static func isInstalled(_ release: CleanupModelRelease) -> Bool {
         let directory = directory(for: release)
         guard let marker = try? String(contentsOf: directory.appendingPathComponent(markerName), encoding: .utf8),
               marker == release.revision else { return false }
-        return release.files.allSatisfy { file in
-            let attributes = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(file.path).path)
-            return (attributes?[.size] as? NSNumber)?.int64Value == file.size
-        }
+        return release.files.allSatisfy { hasPinnedSize($0, in: directory) }
     }
 
-    /// Downloads every file that isn't already in the staging folder with the
-    /// right digest, checks it, then moves the folder into place.
-    private nonisolated static func install(
-        _ release: CleanupModelRelease,
-        progress: @escaping @Sendable (Int64) -> Void,
-        verifying: @escaping @Sendable () -> Void
-    ) async throws {
-        let fileManager = FileManager.default
-        let staging = stagingDirectory(for: release)
-        try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
-        var finishedBytes: Int64 = 0
-        for file in release.files {
-            try Task.checkCancellation()
-            let destination = staging.appendingPathComponent(file.path)
-            if (try? sha256(of: destination)) == file.sha256 {
-                finishedBytes += file.size
-                progress(finishedBytes)
-                continue
-            }
-            try? fileManager.removeItem(at: destination)
-            let base = finishedBytes
-            try await FileDownload.run(from: release.remoteURL(for: file), to: destination) { written in
-                progress(base + written)
-            }
-            if file.size > 50_000_000 { verifying() }
-            let attributes = try fileManager.attributesOfItem(atPath: destination.path)
-            guard (attributes[.size] as? NSNumber)?.int64Value == file.size,
-                  try sha256(of: destination) == file.sha256 else {
-                try? fileManager.removeItem(at: destination)
-                throw CleanupModelError.digestMismatch(file.path)
-            }
-            finishedBytes += file.size
-            progress(finishedBytes)
-        }
-        try release.revision.write(to: staging.appendingPathComponent(markerName), atomically: true, encoding: .utf8)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var stagingURL = staging
-        try? stagingURL.setResourceValues(values)
-        let live = directory(for: release)
-        try? fileManager.removeItem(at: live)
-        try fileManager.moveItem(at: staging, to: live)
+    static func hasPinnedSize(_ file: CleanupModelRelease.File, in directory: URL) -> Bool {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(file.path).path)
+        return (attributes?[.size] as? NSNumber)?.int64Value == file.size
     }
 
-    private nonisolated static func sha256(of url: URL) throws -> String {
+    static func removeAll(for release: CleanupModelRelease) {
+        try? FileManager.default.removeItem(at: directory(for: release))
+        try? FileManager.default.removeItem(at: stagingDirectory(for: release))
+    }
+
+    static func sha256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
@@ -225,64 +177,247 @@ final class CleanupModelStore {
     }
 }
 
-enum CleanupModelError: Error {
-    case digestMismatch(String)
-}
-
-/// One file download with byte progress, moved to `destination` on success.
-private final class FileDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let destination: URL
-    private let progress: @Sendable (Int64) -> Void
-    private var continuation: CheckedContinuation<Void, Error>?
-    private var moveError: Error?
-
-    private init(destination: URL, progress: @escaping @Sendable (Int64) -> Void) {
-        self.destination = destination
-        self.progress = progress
+/// Downloads the cleanup model with a background URL session, so iOS keeps
+/// downloading while the screen is locked or the app is closed, and relaunches
+/// the app to finish. Each file is checked by size and SHA-256 as it arrives
+/// and kept in the staging folder; once all are there, the folder moves into
+/// place. A failed file keeps its resume data, so Try again continues it.
+///
+/// All state is touched only on `queue`, which is also the session's delegate queue.
+final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    enum Event: Sendable {
+        case progress(Int64)
+        case verifying
+        case installed
+        case cancelled
+        case failed(String)
     }
 
-    static func run(from url: URL, to destination: URL, progress: @escaping @Sendable (Int64) -> Void) async throws {
-        let download = FileDownload(destination: destination, progress: progress)
-        let configuration = URLSessionConfiguration.default
+    static let shared = CleanupModelDownloader()
+    static let sessionIdentifier = "\(Bundle.main.bundleIdentifier ?? "com.phequals7.muesli.ios").cleanup-model-downloads"
+
+    /// Set once by `CleanupModelStore`; called on `queue`.
+    var onEvent: (@Sendable (Event) -> Void)? {
+        get { queue.sync { eventHandler } }
+        set { queue.sync { eventHandler = newValue } }
+    }
+
+    private let release = CleanupModelRelease.qwen08V15
+    private let queue = DispatchQueue(label: "com.phequals7.muesli.cleanup-model-download")
+    private var eventHandler: (@Sendable (Event) -> Void)?
+    private var receivedBytes: [String: Int64] = [:]
+    private var isCancelling = false
+    private var failure: String?
+    private var backgroundCompletionHandler: (() -> Void)?
+
+    private var session: URLSession!
+
+    private static func makeSession(delegate: CleanupModelDownloader, queue: DispatchQueue) -> URLSession {
+        let configuration = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
+        configuration.sessionSendsLaunchEvents = true
+        configuration.isDiscretionary = false
+        configuration.allowsCellularAccess = true
         configuration.waitsForConnectivity = true
-        configuration.timeoutIntervalForResource = 60 * 60
-        let session = URLSession(configuration: configuration, delegate: download, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        let task = session.downloadTask(with: url)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                download.continuation = continuation
-                task.resume()
+        configuration.timeoutIntervalForResource = 24 * 60 * 60
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 1
+        delegateQueue.underlyingQueue = queue
+        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: delegateQueue)
+    }
+
+    private var staging: URL { CleanupModelFiles.stagingDirectory(for: release) }
+
+    private override init() {
+        super.init()
+        // Creating the session reconnects to downloads iOS kept running while the app was closed.
+        session = Self.makeSession(delegate: self, queue: queue)
+    }
+
+    /// Called from the app delegate when iOS relaunches the app for this session.
+    func setBackgroundCompletionHandler(_ handler: @escaping () -> Void) {
+        queue.async { self.backgroundCompletionHandler = handler }
+    }
+
+    /// Tells the store about downloads still running from an earlier launch.
+    func reportCurrentState() {
+        session.getAllTasks { tasks in
+            self.queue.async {
+                let running = tasks.filter { $0.state == .running || $0.state == .suspended }
+                if !running.isEmpty {
+                    self.emit(.progress(self.totalReceived()))
+                } else if self.finishIfComplete() == false, self.hasStagedFiles() {
+                    // Leftover partial work from an earlier attempt: show it as resumable.
+                    self.emit(.failed("The download stopped. Try again to continue."))
+                }
             }
-        } onCancel: {
-            task.cancel()
         }
     }
+
+    func start() {
+        session.getAllTasks { tasks in
+            self.queue.async {
+                self.isCancelling = false
+                self.failure = nil
+                let active = Set(tasks.filter { $0.state == .running || $0.state == .suspended }.compactMap(\.taskDescription))
+                do {
+                    try FileManager.default.createDirectory(at: self.staging, withIntermediateDirectories: true)
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    var staging = self.staging
+                    try? staging.setResourceValues(values)
+                } catch {
+                    self.emit(.failed("Couldn't save the model. Check your free space."))
+                    return
+                }
+                guard self.finishIfComplete() == false else { return }
+                for file in self.release.files
+                where !CleanupModelFiles.hasPinnedSize(file, in: self.staging) && !active.contains(file.path) {
+                    let task: URLSessionDownloadTask
+                    if let resumeData = try? Data(contentsOf: self.resumeDataURL(for: file)) {
+                        task = self.session.downloadTask(withResumeData: resumeData)
+                        try? FileManager.default.removeItem(at: self.resumeDataURL(for: file))
+                    } else {
+                        task = self.session.downloadTask(with: self.release.remoteURL(for: file))
+                    }
+                    task.taskDescription = file.path
+                    task.countOfBytesClientExpectsToReceive = file.size
+                    task.resume()
+                }
+                self.emit(.progress(self.totalReceived()))
+            }
+        }
+    }
+
+    func cancel() {
+        session.getAllTasks { tasks in
+            self.queue.async {
+                self.isCancelling = true
+                self.receivedBytes = [:]
+                for task in tasks { task.cancel() }
+                for file in self.release.files {
+                    try? FileManager.default.removeItem(at: self.resumeDataURL(for: file))
+                }
+                self.emit(.cancelled)
+            }
+        }
+    }
+
+    // MARK: - URLSessionDownloadDelegate (on `queue`)
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        progress(totalBytesWritten)
+        guard let path = downloadTask.taskDescription, !isCancelling else { return }
+        receivedBytes[path] = totalBytesWritten
+        emit(.progress(totalReceived()))
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // `location` is deleted when this returns, so check and move it now.
+        guard !isCancelling, let path = downloadTask.taskDescription,
+              let file = release.files.first(where: { $0.path == path }) else { return }
         if let response = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
-            moveError = URLError(.badServerResponse)
+            failure = "The download failed. Try again."
             return
         }
+        if file.size > 50_000_000 { emit(.verifying) }
+        guard (try? CleanupModelFiles.sha256(of: location)) == file.sha256 else {
+            failure = "The download was damaged. Try again."
+            return
+        }
+        let destination = staging.appendingPathComponent(file.path)
         do {
-            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: location, to: destination)
         } catch {
-            moveError = error
+            failure = "Couldn't save the model. Check your free space."
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error = error ?? moveError {
-            continuation?.resume(throwing: error)
-        } else {
-            continuation?.resume()
+        guard let path = task.taskDescription else { return }
+        if isCancelling { return }
+        if let error {
+            if let resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
+               let file = release.files.first(where: { $0.path == path }) {
+                try? resumeData.write(to: resumeDataURL(for: file), options: .atomic)
+            }
+            failure = Self.message(for: error)
         }
-        continuation = nil
+        session.getAllTasks { tasks in
+            self.queue.async { self.taskFinished(remaining: tasks.filter { $0.state == .running }.count) }
+        }
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        let handler = backgroundCompletionHandler
+        backgroundCompletionHandler = nil
+        DispatchQueue.main.async { handler?() }
+    }
+
+    // MARK: - Helpers (on `queue`)
+
+    private func taskFinished(remaining: Int) {
+        guard !isCancelling else { return }
+        if finishIfComplete() { return }
+        guard remaining == 0 else { return }
+        receivedBytes = [:]
+        emit(.failed(failure ?? "The download stopped. Try again to continue."))
+        failure = nil
+    }
+
+    /// Moves the staged model into place when every file is there. Returns
+    /// whether the model is now installed.
+    @discardableResult
+    private func finishIfComplete() -> Bool {
+        if CleanupModelFiles.isInstalled(release) {
+            emit(.installed)
+            return true
+        }
+        guard release.files.allSatisfy({ CleanupModelFiles.hasPinnedSize($0, in: staging) }) else { return false }
+        do {
+            try release.revision.write(to: staging.appendingPathComponent(CleanupModelFiles.markerName),
+                                       atomically: true, encoding: .utf8)
+            let live = CleanupModelFiles.directory(for: release)
+            try? FileManager.default.removeItem(at: live)
+            try FileManager.default.moveItem(at: staging, to: live)
+        } catch {
+            emit(.failed("Couldn't save the model. Check your free space."))
+            return false
+        }
+        receivedBytes = [:]
+        emit(.installed)
+        return true
+    }
+
+    private func hasStagedFiles() -> Bool {
+        release.files.contains { CleanupModelFiles.hasPinnedSize($0, in: staging) }
+            || release.files.contains { FileManager.default.fileExists(atPath: resumeDataURL(for: $0).path) }
+    }
+
+    /// Bytes on disk from finished files plus bytes received for files in flight.
+    private func totalReceived() -> Int64 {
+        release.files.reduce(0) { total, file in
+            CleanupModelFiles.hasPinnedSize(file, in: staging) ? total + file.size : total + (receivedBytes[file.path] ?? 0)
+        }
+    }
+
+    private func resumeDataURL(for file: CleanupModelRelease.File) -> URL {
+        CleanupModelFiles.root.appendingPathComponent("\(release.folderName).\(file.path).resume")
+    }
+
+    private func emit(_ event: Event) {
+        eventHandler?(event)
+    }
+
+    private static func message(for error: Error) -> String {
+        if let error = error as? URLError {
+            switch error.code {
+            case .notConnectedToInternet, .networkConnectionLost: return "No internet connection. Try again to continue."
+            case .timedOut: return "The download timed out. Try again to continue."
+            default: break
+            }
+        }
+        return "The download stopped. Try again to continue."
     }
 }

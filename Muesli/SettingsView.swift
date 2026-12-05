@@ -41,6 +41,9 @@ struct SettingsView: View {
         InKeyboardDictationPreferences.liveTranscriptKey,
         store: InKeyboardDictationPreferences.sharedDefaults
     ) private var inKeyboardLiveTranscript = InKeyboardDictationPreferences.liveTranscriptByDefault
+    @AppStorage(TranscriptCleanupPreferences.dictationKey) private var cleanUpDictations = false
+    @AppStorage(TranscriptCleanupPreferences.voiceNotesKey) private var cleanUpVoiceNotes = false
+    private var cleanupModel: CleanupModelStore { .shared }
 
 
     var body: some View {
@@ -282,6 +285,12 @@ struct SettingsView: View {
                         isOn: $inKeyboardLiveTranscript
                     )
                     Divider().overlay(MuesliTheme.surfaceBorder)
+                    cleanupToggle(
+                        title: "Clean up dictations",
+                        detail: "When the keyboard records through the Muesli app.",
+                        isOn: $cleanUpDictations
+                    )
+                    Divider().overlay(MuesliTheme.surfaceBorder)
                     SettingsToggleRow(
                         icon: "keyboard.badge.ellipsis",
                         title: "Turn mic off after each dictation",
@@ -305,6 +314,8 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
                 SettingsMicrophonePicker(selection: $microphonePreference)
                 Divider().overlay(MuesliTheme.surfaceBorder)
+                cleanupToggle(title: "Clean up voice notes", detail: nil, isOn: $cleanUpVoiceNotes)
+                Divider().overlay(MuesliTheme.surfaceBorder)
                 SettingsToggleRow(
                     icon: "waveform.badge.mic",
                     title: "Voice Note Live Activities",
@@ -326,6 +337,20 @@ struct SettingsView: View {
             }
             .padding(MuesliTheme.spacing16)
         }
+    }
+
+    /// Cleanup is switched on per recording type; the model itself is shown in Models.
+    private func cleanupToggle(title: String, detail: String?, isOn: Binding<Bool>) -> some View {
+        let summary = cleanupModel.isReady
+            ? "Remove fillers, follow spoken corrections and format lists on this \(DeviceKind.name)."
+            : "Download the cleanup model in Models first."
+        return SettingsToggleRow(
+            icon: "wand.and.sparkles",
+            title: title,
+            detail: [summary, detail].compactMap { $0 }.joined(separator: " "),
+            isOn: isOn
+        )
+        .disabled(!cleanupModel.isReady && !isOn.wrappedValue)
     }
 
     private var keyboardSessionBinding: Binding<Bool> {
@@ -382,9 +407,18 @@ struct SettingsView: View {
                 .padding(MuesliTheme.spacing16)
             }
 
+            cleanupModelSettings
+
             if !downloadedTranscriptionModels.isEmpty || modelRemovalErrorMessage != nil {
                 downloadedModelsSettings
             }
+        }
+    }
+
+    private var cleanupModelSettings: some View {
+        MuesliSurface(cornerRadius: MuesliTheme.cornerLarge) {
+            CleanupModelCard()
+                .padding(MuesliTheme.spacing16)
         }
     }
 
@@ -788,7 +822,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .dictionary:
             "Filler word removal, custom phrases, names, and acronyms."
         case .models:
-            "Choose your transcription model."
+            "Transcription and cleanup models."
         case .aiSummaries:
             "Meeting summary providers, auth, and model selection."
         case .syncPrivacy:

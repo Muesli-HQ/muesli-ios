@@ -5,9 +5,6 @@ struct AboutSettingsContent: View {
     private let libraries = OpenSourceLibrary.all
 
     @State private var copiedDiagnostics = false
-    #if DEBUG
-    @State private var isAppleCleanupPresented = false
-    #endif
 
     /// Stays under the 64 KiB at which cross-device copies have been cut.
     private static let reportByteLimit = 60_000
@@ -75,29 +72,6 @@ struct AboutSettingsContent: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    #if DEBUG
-                    Divider().overlay(MuesliTheme.surfaceBorder)
-                    Button {
-                        isAppleCleanupPresented = true
-                    } label: {
-                        HStack(spacing: MuesliTheme.spacing12) {
-                            Image(systemName: "apple.intelligence")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(MuesliTheme.accent)
-                                .frame(width: 22)
-                            Text("Try Apple Intelligence cleanup")
-                                .font(MuesliTheme.headline())
-                                .foregroundStyle(MuesliTheme.textPrimary)
-                            Spacer()
-                            Text("Debug")
-                                .font(MuesliTheme.callout())
-                                .foregroundStyle(MuesliTheme.textSecondary)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .sheet(isPresented: $isAppleCleanupPresented) { AppleCleanupPlaygroundView() }
-                    #endif
                     Divider().overlay(MuesliTheme.surfaceBorder)
                     Link(destination: sourceURL) {
                         HStack(spacing: MuesliTheme.spacing12) {
@@ -245,6 +219,30 @@ struct OpenSourceLibrary: Identifiable, Equatable {
             detail: "Argmax's Swift runtime for OpenAI Whisper models on CoreML and the Apple Neural Engine.",
             icon: "quote.bubble",
             url: URL(string: "https://github.com/argmaxinc/WhisperKit")!
+        ),
+        OpenSourceLibrary(
+            id: "mlx-swift",
+            name: "MLX Swift and MLX Swift LM",
+            license: "MIT",
+            detail: "Apple's machine learning framework, used to run the transcript cleanup model on this device.",
+            icon: "cpu",
+            url: URL(string: "https://github.com/ml-explore/mlx-swift-lm")!
+        ),
+        OpenSourceLibrary(
+            id: "swift-transformers",
+            name: "Swift Transformers",
+            license: "Apache 2.0",
+            detail: "Hugging Face's tokenizers for the transcript cleanup model.",
+            icon: "textformat",
+            url: URL(string: "https://github.com/huggingface/swift-transformers")!
+        ),
+        OpenSourceLibrary(
+            id: "qwen35",
+            name: "Qwen3.5 0.8B",
+            license: "Apache 2.0",
+            detail: "Base model for Muesli Cleanup Lite, fine-tuned by Muesli for dictation cleanup.",
+            icon: "wand.and.sparkles",
+            url: URL(string: "https://huggingface.co/Qwen/Qwen3.5-0.8B")!
         ),
         OpenSourceLibrary(
             id: "telemetrydeck",

@@ -41,14 +41,9 @@ struct SettingsView: View {
         InKeyboardDictationPreferences.liveTranscriptKey,
         store: InKeyboardDictationPreferences.sharedDefaults
     ) private var inKeyboardLiveTranscript = InKeyboardDictationPreferences.liveTranscriptByDefault
-    @AppStorage(
-        AppleIntelligenceCleanupPreferences.dictationKey,
-        store: InKeyboardDictationPreferences.sharedDefaults
-    ) private var cleanUpDictations = false
-    @AppStorage(
-        AppleIntelligenceCleanupPreferences.voiceNotesKey,
-        store: InKeyboardDictationPreferences.sharedDefaults
-    ) private var cleanUpVoiceNotes = false
+    @AppStorage(TranscriptCleanupPreferences.dictationKey) private var cleanUpDictations = false
+    @AppStorage(TranscriptCleanupPreferences.voiceNotesKey) private var cleanUpVoiceNotes = false
+    private var cleanupModel: CleanupModelStore { .shared }
 
 
     var body: some View {
@@ -290,7 +285,11 @@ struct SettingsView: View {
                         isOn: $inKeyboardLiveTranscript
                     )
                     Divider().overlay(MuesliTheme.surfaceBorder)
-                    cleanupToggle(title: "Clean up dictations", isOn: $cleanUpDictations)
+                    cleanupToggle(
+                        title: "Clean up dictations",
+                        detail: "When the keyboard records through the Muesli app.",
+                        isOn: $cleanUpDictations
+                    )
                     Divider().overlay(MuesliTheme.surfaceBorder)
                     SettingsToggleRow(
                         icon: "keyboard.badge.ellipsis",
@@ -315,7 +314,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
                 SettingsMicrophonePicker(selection: $microphonePreference)
                 Divider().overlay(MuesliTheme.surfaceBorder)
-                cleanupToggle(title: "Clean up voice notes", isOn: $cleanUpVoiceNotes)
+                cleanupToggle(title: "Clean up voice notes", detail: nil, isOn: $cleanUpVoiceNotes)
                 Divider().overlay(MuesliTheme.surfaceBorder)
                 SettingsToggleRow(
                     icon: "waveform.badge.mic",
@@ -341,16 +340,17 @@ struct SettingsView: View {
     }
 
     /// Cleanup is switched on per recording type; the model itself is shown in Models.
-    private func cleanupToggle(title: String, isOn: Binding<Bool>) -> some View {
-        SettingsToggleRow(
+    private func cleanupToggle(title: String, detail: String?, isOn: Binding<Bool>) -> some View {
+        let summary = cleanupModel.isReady
+            ? "Remove fillers, follow spoken corrections and format lists on this \(DeviceKind.name)."
+            : "Download the cleanup model in Models first."
+        return SettingsToggleRow(
             icon: "wand.and.sparkles",
             title: title,
-            detail: AppleIntelligenceCleaner.isAvailable
-                ? "Fix punctuation, fillers, spoken corrections and lists with Apple Intelligence."
-                : "Needs Apple Intelligence. \(AppleIntelligenceCleaner.availabilitySummary).",
+            detail: [summary, detail].compactMap { $0 }.joined(separator: " "),
             isOn: isOn
         )
-        .disabled(!AppleIntelligenceCleaner.isAvailable && !isOn.wrappedValue)
+        .disabled(!cleanupModel.isReady && !isOn.wrappedValue)
     }
 
     private var keyboardSessionBinding: Binding<Bool> {
@@ -417,37 +417,8 @@ struct SettingsView: View {
 
     private var cleanupModelSettings: some View {
         MuesliSurface(cornerRadius: MuesliTheme.cornerLarge) {
-            VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
-                VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-                    Label("Cleanup", systemImage: "wand.and.sparkles")
-                        .font(MuesliTheme.headline())
-                        .foregroundStyle(MuesliTheme.textPrimary)
-                    Text("Optional pass after transcription that removes filler words, follows spoken corrections, formats lists, and fixes obvious dictation errors. Turn it on in Keyboard and Voice Notes.")
-                        .font(MuesliTheme.caption())
-                        .foregroundStyle(MuesliTheme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Divider().overlay(MuesliTheme.surfaceBorder)
-                HStack(alignment: .top, spacing: MuesliTheme.spacing12) {
-                    Image(systemName: "apple.intelligence")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(MuesliTheme.accent)
-                        .frame(width: 22)
-                    VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-                        Text("Apple Intelligence (Beta)")
-                            .font(MuesliTheme.headline())
-                            .foregroundStyle(MuesliTheme.textPrimary)
-                        Text("Runs on this \(DeviceKind.name). Nothing to download.")
-                            .font(MuesliTheme.caption())
-                            .foregroundStyle(MuesliTheme.textSecondary)
-                        Text(AppleIntelligenceCleaner.availabilitySummary)
-                            .font(MuesliTheme.caption())
-                            .foregroundStyle(AppleIntelligenceCleaner.isAvailable ? MuesliTheme.textTertiary : MuesliTheme.destructive)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .padding(MuesliTheme.spacing16)
+            CleanupModelCard()
+                .padding(MuesliTheme.spacing16)
         }
     }
 

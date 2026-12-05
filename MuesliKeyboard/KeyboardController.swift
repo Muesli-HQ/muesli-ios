@@ -1473,27 +1473,6 @@ extension KeyboardController {
         guard inKeyboardRequestID == requestID else { return }
         let customWords = (try? store.customWords()) ?? []
         let text = InKeyboardDictationPreferences.postProcess(rawText, customWords: customWords)
-        guard AppleIntelligenceCleanupPreferences.isEnabled(for: .dictation), !text.isEmpty else {
-            deliverInKeyboardDictation(requestID: requestID, text: text, engine: engine)
-            return
-        }
-        statusText = "Cleaning up"
-        Task { @MainActor [weak self] in
-            let result = await AppleIntelligenceCleaner.cleanIfEnabled(text, for: .dictation, source: "keyboard_inline")
-            guard let self, self.inKeyboardRequestID == requestID else { return }
-            var cleaned = text
-            if let result, result.fallbackReason == nil {
-                cleaned = result.text
-                // The model can respell names, so the user's dictionary has the last word.
-                if InKeyboardDictationPreferences.customDictionaryEnabled(), !customWords.isEmpty {
-                    cleaned = CustomWordMatcher.apply(text: cleaned, customWords: customWords)
-                }
-            }
-            self.deliverInKeyboardDictation(requestID: requestID, text: cleaned, engine: engine)
-        }
-    }
-
-    private func deliverInKeyboardDictation(requestID: UUID, text: String, engine: String) {
         KeyboardDiagnosticsLog.record("inline.completed", ["characters": String(text.count), "engine": engine])
         if dismissedInKeyboardRequestID == requestID {
             // Finished after the keyboard was dismissed: keep it in history

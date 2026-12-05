@@ -3035,19 +3035,18 @@ final class DictationCoordinator {
         TranscriptPostProcessor(store: store).process(text)
     }
 
-    /// Cleans a finished dictation with Apple Intelligence when the user turned
-    /// it on. Any failure, refusal or timeout keeps `text` unchanged.
+    /// Cleans a finished dictation with the cleanup model when the user turned
+    /// it on. Any failure, rejection or timeout keeps `text` unchanged.
     private func cleanUpTranscript(_ text: String, fromKeyboard: Bool) async -> String {
-        let target: AppleCleanupTarget = fromKeyboard ? .dictation : .voiceNote
-        guard AppleIntelligenceCleanupPreferences.isEnabled(for: target) else { return text }
+        let target: TranscriptCleanupPreferences.Target = fromKeyboard ? .dictation : .voiceNote
+        guard TranscriptCleanupPreferences.isEnabled(for: target), CleanupModelStore.shared.isReady else { return text }
         statusText = "Cleaning up"
         let source = fromKeyboard ? "keyboard_handoff" : "voice_note"
-        guard let result = await AppleIntelligenceCleaner.cleanIfEnabled(text, for: target, source: source),
-              result.fallbackReason == nil else { return text }
+        guard let cleaned = await TranscriptCleaner.clean(text, for: target, source: source) else { return text }
         // The model can respell names, so the user's dictionary has the last word.
         guard MuesliPreferences.customDictionaryEnabled,
-              let customWords = try? store.customWords(), !customWords.isEmpty else { return result.text }
-        return CustomWordMatcher.apply(text: result.text, customWords: customWords)
+              let customWords = try? store.customWords(), !customWords.isEmpty else { return cleaned }
+        return CustomWordMatcher.apply(text: cleaned, customWords: customWords)
     }
 
     func copyToClipboard(_ result: DictationResult) {
@@ -5217,6 +5216,7 @@ final class DictationCoordinator {
                         }
                     }
                     statusText = "Recording"
+                    TranscriptCleaner.prewarm(for: deliversToKeyboard ? .dictation : .voiceNote)
                     AppTelemetry.signal("dictation_started", parameters: ["source": source])
                     try store.saveStatus(.init(requestID: request.id, phase: .recording))
                     if deliversToKeyboard {

@@ -44,9 +44,6 @@ struct MuesliApp: App {
                        ProcessInfo.processInfo.arguments.contains("--muesli-validate-models") {
                         ModelValidationProgressView()
                     }
-                    if AppleCleanupBench.isRequested {
-                        AppleCleanupBenchProgressView()
-                    }
                 }
                 #endif
                 .task {
@@ -56,7 +53,6 @@ struct MuesliApp: App {
                     }
                     #if DEBUG
                     await ModelDownloadDeviceValidation.runIfRequested()
-                    await AppleCleanupBench.runIfRequested()
                     #endif
                     #if DEBUG && targetEnvironment(simulator)
                     coordinator.startLiveActivityWaveformPreviewIfRequested()

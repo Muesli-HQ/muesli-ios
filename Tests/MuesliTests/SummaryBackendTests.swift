@@ -133,6 +133,6 @@ final class SummaryBackendTests: XCTestCase {
         XCTAssertEqual(MeetingSummaryBackend.defaultOpenRouterModel, "openrouter/free")
         XCTAssertFalse(SummaryModelPreset.chatGPTModels.contains { $0.id == "chat-latest" })
         XCTAssertTrue(SummaryModelPreset.openAIModels.contains { $0.id == "chat-latest" })
-        XCTAssertEqual(Set(MeetingSummaryBackend.allCases.map(\.modelPreferenceKey)).count, 4)
+        XCTAssertEqual(Set(MeetingSummaryBackend.allCases.map(\.modelPreferenceKey)).count, 5)
     }
 }

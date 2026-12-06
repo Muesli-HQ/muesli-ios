@@ -287,7 +287,7 @@ struct SettingsView: View {
                     Divider().overlay(MuesliTheme.surfaceBorder)
                     cleanupToggle(
                         title: "Clean up dictations",
-                        detail: "When the keyboard records through the Muesli app.",
+                        detail: "Works while Muesli's mic is running. Dictation the keyboard captures on its own isn't cleaned.",
                         isOn: $cleanUpDictations
                     )
                     Divider().overlay(MuesliTheme.surfaceBorder)

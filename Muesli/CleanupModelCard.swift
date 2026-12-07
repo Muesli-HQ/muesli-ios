@@ -39,11 +39,10 @@ struct CleanupModelCard: View {
     }
 
     private var logo: some View {
-        Image(systemName: "wand.and.sparkles")
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(MuesliTheme.accent)
+        Image("MuesliLogo")
+            .resizable()
+            .scaledToFit()
             .frame(width: 40, height: 40)
-            .background(MuesliTheme.accentSubtle)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .accessibilityHidden(true)
     }

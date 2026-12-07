@@ -545,6 +545,10 @@ final class MuesliSmokeUITests: XCTestCase {
         }
         app.buttons["Cleanup"].tap()
         XCTAssertTrue(app.otherElements["model.card.cleanup"].waitForExistence(timeout: 3))
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "Cleanup model card"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testVoiceNotePreviewExpandsAndShowsMetadataBadges() {

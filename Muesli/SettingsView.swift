@@ -37,6 +37,7 @@ struct SettingsView: View {
     @State private var modelBeingRemoved: LocalTranscriptionModel?
     @State private var modelRemovalErrorMessage: String?
     @State private var modelsTab: ModelsTab = .dictation
+    @State private var shownModelVariants: [LocalTranscriptionModelFamily: LocalTranscriptionModel] = [:]
     @State private var isActionButtonOnboardingPresented = false
     @AppStorage(
         InKeyboardDictationPreferences.liveTranscriptKey,
@@ -426,32 +427,98 @@ struct SettingsView: View {
                     .foregroundStyle(MuesliTheme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(LocalTranscriptionModelFamily.allCases.flatMap(\.models)) { model in
-                transcriptionModelCard(model)
+            ForEach(LocalTranscriptionModelFamily.allCases.filter { !$0.models.isEmpty }) { family in
+                transcriptionModelCard(family)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Transcription model")
     }
 
-    private func transcriptionModelCard(_ model: LocalTranscriptionModel) -> some View {
+    /// The variant a family's card shows: the one picked in its menu, else the
+    /// active model, else the first downloaded one, else the first.
+    private func shownVariant(of family: LocalTranscriptionModelFamily) -> LocalTranscriptionModel {
+        let models = family.models
+        if let shown = shownModelVariants[family], models.contains(shown) { return shown }
+        if models.contains(coordinator.selectedTranscriptionModel) { return coordinator.selectedTranscriptionModel }
+        return models.first { coordinator.downloadedTranscriptionModels.contains($0) } ?? models[0]
+    }
+
+    /// One card per model family, like the Mac. Families with several
+    /// variants get a Variant menu, and the card describes the chosen one.
+    private func transcriptionModelCard(_ family: LocalTranscriptionModelFamily) -> some View {
+        let variants = family.models
+        let model = shownVariant(of: family)
         let isSelected = model == coordinator.selectedTranscriptionModel
         let isDownloaded = coordinator.downloadedTranscriptionModels.contains(model)
         let isActive = isSelected && coordinator.modelPreparation.isReady
         let badge: ModelCardBadge? =
             isActive ? .active : (isDownloaded && model != .appleSpeech ? .downloaded : nil)
+        let hasVariants = variants.count > 1
         return ModelCard(
-            title: model.displayName,
-            size: model == .appleSpeech ? nil : model.estimatedSizeLabel,
+            title: hasVariants ? family.title : model.displayName,
+            size: hasVariants || model == .appleSpeech ? nil : model.estimatedSizeLabel,
             description: model.detail,
             languages: model.inputLanguages,
             languagesNote: model == .appleSpeech ? "Languages are provided by iOS." : nil,
             credits: model.credits,
             badge: badge,
             logo: { TranscriptionModelLogo(model: model, size: 40) },
+            variantPicker: hasVariants ? { variantPicker(family, variants: variants, shown: model) } : nil,
             controls: { transcriptionModelControls(model, isSelected: isSelected, isDownloaded: isDownloaded) }
         )
-        .accessibilityIdentifier("model.card.\(model.rawValue)")
+        .accessibilityIdentifier("model.card.\(family.rawValue)")
+    }
+
+    private func variantPicker(
+        _ family: LocalTranscriptionModelFamily,
+        variants: [LocalTranscriptionModel],
+        shown: LocalTranscriptionModel
+    ) -> AnyView {
+        AnyView(
+            HStack(spacing: MuesliTheme.spacing8) {
+                Text("Variant")
+                    .font(MuesliTheme.caption())
+                    .foregroundStyle(MuesliTheme.textSecondary)
+                Menu {
+                    Picker("Variant", selection: Binding(
+                        get: { shown },
+                        set: { shownModelVariants[family] = $0 }
+                    )) {
+                        ForEach(variants) { variant in
+                            Label(variant.displayName, systemImage: variantIcon(variant))
+                                .tag(variant)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: MuesliTheme.spacing4) {
+                        Text(shown.displayName)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .font(MuesliTheme.captionMedium())
+                    .foregroundStyle(MuesliTheme.accent)
+                    .padding(.horizontal, MuesliTheme.spacing12)
+                    .frame(minHeight: 32)
+                    .background(MuesliTheme.accentSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))
+                }
+                .menuOrder(.fixed)
+                .accessibilityLabel("\(family.title) variant")
+                .accessibilityValue(shown.displayName)
+                .accessibilityIdentifier("model.variant.\(family.rawValue)")
+                Text(shown.estimatedSizeLabel)
+                    .font(MuesliTheme.caption())
+                    .foregroundStyle(MuesliTheme.textTertiary)
+            }
+        )
+    }
+
+    /// Active, downloaded or not, so the menu shows what's on the phone.
+    private func variantIcon(_ model: LocalTranscriptionModel) -> String {
+        if model == coordinator.selectedTranscriptionModel { return "checkmark.circle.fill" }
+        return coordinator.downloadedTranscriptionModels.contains(model) ? "arrow.down.circle.fill" : "arrow.down.circle"
     }
 
     @ViewBuilder

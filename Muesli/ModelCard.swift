@@ -24,6 +24,8 @@ struct ModelCard<Logo: View, Controls: View>: View {
     var credits: String?
     var badge: ModelCardBadge?
     @ViewBuilder var logo: Logo
+    /// A family card's Variant menu, a full-width row under the heading.
+    var variantPicker: (() -> AnyView)?
     @ViewBuilder var controls: Controls
     @State private var isLanguageListExpanded = false
 
@@ -43,6 +45,7 @@ struct ModelCard<Logo: View, Controls: View>: View {
                     badgeView(badge)
                 }
             }
+            variantPicker?()
             languageList
             if let credits {
                 Text(LocalizedStringKey(credits))

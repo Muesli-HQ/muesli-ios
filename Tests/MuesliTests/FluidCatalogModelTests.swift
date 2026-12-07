@@ -67,8 +67,9 @@ final class FluidCatalogModelTests: XCTestCase {
         XCTAssertEqual(LocalTranscriptionModel.nemotronUnified.inputLanguages.count, 25)
         XCTAssertEqual(LocalTranscriptionModel.fluidSpeechPro.inputLanguages.count, 25)
         XCTAssertEqual(LocalTranscriptionModel.canary1bV2.inputLanguages.count, 25)
-        XCTAssertNotNil(LocalTranscriptionModel.barkClean.credits)
-        XCTAssertNotNil(LocalTranscriptionModel.fluidSpeechPro.credits)
+        for model in catalog {
+            XCTAssertNotNil(model.credits, model.rawValue)
+        }
     }
 
     func testCanaryUsesThePhonesLanguageOrEnglish() {

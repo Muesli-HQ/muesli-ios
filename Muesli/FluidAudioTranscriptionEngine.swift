@@ -2,6 +2,8 @@ import AVFoundation
 import CoreML
 import Foundation
 @preconcurrency import FluidAudio
+import MLX
+import UIKit
 
 // FluidAudio's offline diarizer internally guards its mutable CoreML state but
 // does not currently declare Sendable conformance.
@@ -25,6 +27,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
     private var isLoadingNemotron = false
     private var unifiedManager: UnifiedAsrManager?
     private var isLoadingUnified = false
+    private var canaryManager: CanaryManager?
+    private var fluidSpeech: FluidSpeechMLX?
+    private var isLoadingCatalogModel = false
     private var modelGeneration = UUID()
     private var manager: AsrManager?
     private var streamingManager: StreamingEouAsrManager?
@@ -48,6 +53,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         isLoadingNemotron = false
         unifiedManager = nil
         isLoadingUnified = false
+        canaryManager = nil
+        fluidSpeech = nil
+        isLoadingCatalogModel = false
         manager = nil
         streamingManager = nil
         whisperRuntime = nil
@@ -62,7 +70,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
     func isLoaded(for model: LocalTranscriptionModel) -> Bool {
         guard selectedModel == model else { return false }
         if model == .appleSpeech { return appleRuntime != nil }
-        if model == .parakeetUnified { return unifiedManager != nil }
+        if model.unifiedFamily != nil { return unifiedManager != nil }
+        if model == .canary1bV2 { return canaryManager != nil }
+        if model == .fluidSpeechPro { return fluidSpeech != nil }
         if model == .nemotron35 { return nemotronManager != nil }
         if model.family == .whisper {
             return loadedWhisperModel == model && whisperRuntime != nil
@@ -86,6 +96,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         isLoadingNemotron = false
         unifiedManager = nil
         isLoadingUnified = false
+        canaryManager = nil
+        fluidSpeech = nil
+        isLoadingCatalogModel = false
         manager = nil
         streamingManager = nil
         whisperRuntime = nil
@@ -111,8 +124,12 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         }
         if selectedModel == .nemotron35 {
             _ = try await loadedNemotronManager(progress: progress)
-        } else if selectedModel == .parakeetUnified {
+        } else if selectedModel.unifiedFamily != nil {
             _ = try await loadedUnifiedManager(progress: progress)
+        } else if selectedModel == .canary1bV2 {
+            _ = try await loadedCanaryManager(progress: progress)
+        } else if selectedModel == .fluidSpeechPro {
+            _ = try await loadedFluidSpeech(onCPU: await Self.isInBackground(), progress: progress)
         } else if selectedModel.family == .whisper {
             _ = try await loadedWhisperRuntime(progress: progress)
         } else if selectedModel.supportsRealtimeStreaming {
@@ -141,7 +158,13 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             }
             throw CocoaError(.featureUnsupported)
         }
-        if selectedModel == .parakeetUnified {
+        if selectedModel == .canary1bV2 {
+            return try await transcribeWithCanary(audioURL: audioURL, progress: progress)
+        }
+        if selectedModel == .fluidSpeechPro {
+            return try await transcribeWithFluidSpeech(audioURL: audioURL, progress: progress)
+        }
+        if selectedModel.unifiedFamily != nil {
             let manager = try await loadedUnifiedManager { fraction, message in
                 progress?(.init(fractionCompleted: fraction, message: message))
             }
@@ -388,21 +411,152 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             guard generation == modelGeneration else { throw CancellationError() }
         }
         try Task.checkCancellation()
-        guard selectedModel == .parakeetUnified, generation == modelGeneration else { throw CancellationError() }
+        let model = selectedModel
+        guard let family = model.unifiedFamily, generation == modelGeneration else { throw CancellationError() }
         if let unifiedManager { return unifiedManager }
         isLoadingUnified = true
         defer { if generation == modelGeneration { isLoadingUnified = false } }
-        let directory = try localModelDirectory(for: .parakeetUnified)
+        let directory = try localModelDirectory(for: model)
         progress?(0.9, "Loading downloaded model...")
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .cpuAndNeuralEngine
-        let manager = UnifiedAsrManager(configuration: configuration, encoderPrecision: .int8)
+        let manager = UnifiedAsrManager(
+            configuration: configuration,
+            config: UnifiedConfig(family: family),
+            encoderPrecision: .int8
+        )
         try await manager.loadModels(from: directory)
         try Task.checkCancellation()
         guard generation == modelGeneration else { throw CancellationError() }
         unifiedManager = manager
-        progress?(1, "Parakeet Unified ready")
+        progress?(1, "\(model.shortName) ready")
         return manager
+    }
+
+    /// Canary transcribes in one language: the iPhone's, if Canary has it,
+    /// otherwise English. Translation isn't offered on iOS yet.
+    static func canaryLanguage(for locale: Locale = .current) -> CanaryLanguage {
+        locale.language.languageCode.flatMap { CanaryLanguage(rawValue: $0.identifier) } ?? .english
+    }
+
+    private func loadedCanaryManager(progress: (@Sendable (Double, String?) -> Void)?) async throws -> CanaryManager {
+        let generation = modelGeneration
+        while isLoadingCatalogModel {
+            try await Task.sleep(for: .milliseconds(150))
+            guard generation == modelGeneration else { throw CancellationError() }
+        }
+        try Task.checkCancellation()
+        guard selectedModel == .canary1bV2, generation == modelGeneration else { throw CancellationError() }
+        if let canaryManager { return canaryManager }
+        isLoadingCatalogModel = true
+        defer { if generation == modelGeneration { isLoadingCatalogModel = false } }
+        let directory = try localModelDirectory(for: .canary1bV2)
+        progress?(0.9, "Loading downloaded model...")
+        let language = Self.canaryLanguage()
+        let manager = try CanaryManager(models: CanaryModels.load(from: directory), source: language, target: language)
+        try Task.checkCancellation()
+        guard generation == modelGeneration else { throw CancellationError() }
+        canaryManager = manager
+        progress?(1, "Canary ready")
+        return manager
+    }
+
+    private func transcribeWithCanary(audioURL: URL,
+        progress: (@Sendable (TranscriptionProgressUpdate) -> Void)?) async throws -> DetailedTranscriptionResult {
+        let manager = try await loadedCanaryManager { fraction, message in
+            progress?(.init(fractionCompleted: fraction, message: message))
+        }
+        progress?(.init(fractionCompleted: 0, message: "Transcribing"))
+        let samples = try AudioConverter().resampleAudioFile(audioURL)
+        let text = try await manager.transcribe(audio: samples)
+        try Task.checkCancellation()
+        progress?(.init(fractionCompleted: 1, message: "Transcription complete"))
+        return DetailedTranscriptionResult(
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            duration: Double(samples.count) / 16_000,
+            tokens: []
+        )
+    }
+
+    private func loadedFluidSpeech(onCPU: Bool, progress: (@Sendable (Double, String?) -> Void)?) async throws -> FluidSpeechMLX {
+        let generation = modelGeneration
+        while isLoadingCatalogModel {
+            try await Task.sleep(for: .milliseconds(150))
+            guard generation == modelGeneration else { throw CancellationError() }
+        }
+        try Task.checkCancellation()
+        guard selectedModel == .fluidSpeechPro, generation == modelGeneration else { throw CancellationError() }
+        if let fluidSpeech { return fluidSpeech }
+        isLoadingCatalogModel = true
+        defer { if generation == modelGeneration { isLoadingCatalogModel = false } }
+        let directory = try localModelDirectory(for: .fluidSpeechPro)
+        progress?(0.9, "Loading downloaded model...")
+        let model = try Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
+            try FluidSpeechMLX(directory: directory)
+        }
+        try Task.checkCancellation()
+        guard generation == modelGeneration else { throw CancellationError() }
+        fluidSpeech = model
+        progress?(1, "Fluid Speech Pro ready")
+        return model
+    }
+
+    /// Fluid Speech Pro decodes up to a minute at a time. Longer audio is split
+    /// into one-minute windows that overlap by two seconds, and the words the
+    /// next window repeats are dropped, as on the Mac.
+    private func transcribeWithFluidSpeech(audioURL: URL,
+        progress: (@Sendable (TranscriptionProgressUpdate) -> Void)?) async throws -> DetailedTranscriptionResult {
+        let onCPU = await Self.isInBackground()
+        let samples = try AudioConverter().resampleAudioFile(audioURL)
+        let model = try await loadedFluidSpeech(onCPU: onCPU) { fraction, message in
+            progress?(.init(fractionCompleted: fraction, message: message))
+        }
+        progress?(.init(fractionCompleted: 0, message: "Transcribing"))
+        let text = try Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
+            let window = 16_000 * 60
+            let hop = window - 16_000 * 2
+            var parts: [String] = []
+            var previous = ""
+            var start = 0
+            repeat {
+                try Task.checkCancellation()
+                let end = min(start + window, samples.count)
+                let next = try model.transcribe(samples: Array(samples[start..<end]))
+                let addition = Self.removingOverlap(previous: previous, next: next)
+                if !addition.isEmpty { parts.append(addition) }
+                previous = String(next.suffix(400))
+                progress?(.init(fractionCompleted: Double(end) / Double(max(samples.count, 1)), message: "Transcribing"))
+                if end == samples.count { break }
+                start += hop
+            } while true
+            return parts.joined(separator: " ")
+        }
+        MLX.Memory.clearCache()
+        return DetailedTranscriptionResult(
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            duration: Double(samples.count) / 16_000,
+            tokens: []
+        )
+    }
+
+    /// Drops the start of `next` that repeats the end of `previous`, comparing
+    /// up to 16 whole words while ignoring case and punctuation.
+    static func removingOverlap(previous: String, next: String) -> String {
+        func key(_ word: Substring) -> String {
+            word.lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+        let old = previous.split(whereSeparator: \.isWhitespace).suffix(16).map(key)
+        let new = next.split(whereSeparator: \.isWhitespace)
+        for count in stride(from: min(16, old.count, new.count), through: 1, by: -1) {
+            let prefix = new.prefix(count).map(key)
+            guard prefix.contains(where: { !$0.isEmpty }), Array(old.suffix(count)) == prefix else { continue }
+            return new.dropFirst(count).joined(separator: " ")
+        }
+        return next
+    }
+
+    @MainActor private static func isInBackground() -> Bool {
+        UIApplication.shared.applicationState != .active
     }
 
     // Redux avoids its unsupported 2-bit ANE path, as on macOS. Phonon uses

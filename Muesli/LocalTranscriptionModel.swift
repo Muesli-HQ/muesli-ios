@@ -16,6 +16,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
     case whisperSmallEnglish = "whisper-small-en"
     case whisperMediumEnglish = "whisper-medium-en"
     case whisperLargeTurbo = "whisper-large-turbo"
+    case barkClean = "bark-3.0-clean"
+    case nemotronUnified = "nemotron-unified"
+    case canary1bV2 = "canary-1b-v2"
+    case fluidSpeechPro = "fluid-speech-pro"
 
     var id: String { rawValue }
 
@@ -24,6 +28,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         case .parakeetRedux: "Parakeet Redux"
         case .phonon25: "Phonon-2.5"
         case .nemotron35: "Nemotron 3.5"
+        case .barkClean: "Bark 3.0 Clean"
+        case .nemotronUnified: "Nemotron Unified"
+        case .canary1bV2: "Canary 1B v2"
+        case .fluidSpeechPro: "Fluid Speech Pro (Clean)"
         case .appleSpeech: "Apple Speech"
         case .parakeetUnified:
             "Parakeet Unified"
@@ -49,6 +57,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         case .parakeetRedux: "Parakeet Redux"
         case .phonon25: "Phonon-2.5"
         case .nemotron35: "Nemotron 3.5"
+        case .barkClean: "Bark 3.0 Clean"
+        case .nemotronUnified: "Nemotron Unified"
+        case .canary1bV2: "Canary 1B v2"
+        case .fluidSpeechPro: "Fluid Speech Pro"
         case .appleSpeech: "Apple Speech"
         case .parakeetUnified:
             "Parakeet Unified"
@@ -85,6 +97,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         case .parakeetRedux: "A smaller download for dictation in 25 languages."
         case .phonon25: "Compact multilingual transcription in 25 languages."
         case .nemotron35: "Live text as you speak in 32 languages, with language detection and punctuation."
+        case .barkClean: "Write English dictation with fewer fillers and false starts."
+        case .nemotronUnified: "Dictate in 25 European languages."
+        case .canary1bV2: "Transcribe in 25 languages. Uses your \(DeviceKind.name)’s language, or English if it isn’t one of them."
+        case .fluidSpeechPro: "Dictate in 25 languages with fewer fillers and repeated words. Fastest with Muesli open."
         case .appleSpeech: "Private, on-device transcription in your \(DeviceKind.name)’s language. Language assets are managed by iOS."
         case .parakeetUnified:
             "The best English dictation, with punctuation and capitalization. Text appears after you stop."
@@ -113,8 +129,12 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         case .appleSpeech:
             return []
         case .parakeetUnified, .parakeetTdtCtc110m, .parakeetRealtimeEou120m,
-             .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish:
+             .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish, .barkClean:
             codes = ["en"]
+        case .nemotronUnified, .fluidSpeechPro:
+            codes = NemotronUnifiedLanguage.allCases.filter { $0 != .auto }.map(\.rawValue)
+        case .canary1bV2:
+            codes = CanaryLanguage.allCases.map(\.rawValue)
         case .parakeetV3, .parakeetRedux, .phonon25:
             // https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3#description
             codes = ["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
@@ -138,6 +158,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "[Moondream](https://huggingface.co/moondream/parakeet-redux) · [Core ML by FluidInference](https://huggingface.co/FluidInference/parakeet-redux-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
         case .phonon25:
             "[Fermion Research](https://huggingface.co/FermionResearch/Phonon-2.5) · [Core ML conversion](https://huggingface.co/Muesli-HQ/phonon-2.5-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
+        case .fluidSpeechPro:
+            "[Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-mlx), built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
+        case .barkClean:
+            "[Conway Research](https://huggingface.co/LoyalAI) · [Core ML by Fluid Inference](https://huggingface.co/FluidInference/bark-3.0-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
         default:
             nil
         }
@@ -147,6 +171,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         switch self {
         case .parakeetRedux, .phonon25: "Multilingual"
         case .nemotron35: "Multilingual realtime"
+        case .barkClean: "English only"
+        case .nemotronUnified, .canary1bV2, .fluidSpeechPro: "Multilingual"
         case .appleSpeech: Locale.current.localizedString(forIdentifier: Locale.current.identifier) ?? Locale.current.identifier
         case .parakeetUnified:
             "English only"
@@ -168,6 +194,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         case .parakeetRedux: "~220 MB"
         case .phonon25: "~290 MB"
         case .nemotron35: "~665 MB"
+        case .barkClean: "~447 MB"
+        case .nemotronUnified: "~626 MB"
+        case .canary1bV2: "~570 MB"
+        case .fluidSpeechPro: "~806 MB"
         case .appleSpeech: "Managed by iOS"
         case .parakeetUnified:
             "~614 MB"
@@ -193,6 +223,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         case .parakeetRedux: "parakeet-redux"
         case .phonon25: "phonon-2.5"
         case .nemotron35: "nemotron-3.5"
+        case .barkClean, .nemotronUnified, .canary1bV2, .fluidSpeechPro: rawValue
         case .appleSpeech: "apple-speech"
         case .parakeetUnified:
             "parakeet-unified"
@@ -218,6 +249,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         case .parakeetRedux: .redux
         case .phonon25: .v3
         case .nemotron35: nil
+        case .barkClean: .bark3Clean
+        case .nemotronUnified, .canary1bV2, .fluidSpeechPro: nil
         case .appleSpeech: nil
         case .parakeetUnified:
             nil
@@ -235,12 +268,22 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
     var streamingVariant: StreamingModelVariant? {
         switch self {
         case .parakeetRedux, .phonon25, .nemotron35: nil
+        case .barkClean, .nemotronUnified, .canary1bV2, .fluidSpeechPro: nil
         case .appleSpeech: nil
         case .parakeetRealtimeEou120m:
             .parakeetEou320ms
         case .parakeetUnified, .parakeetTdtCtc110m, .parakeetV3,
              .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish, .whisperLargeTurbo:
             nil
+        }
+    }
+
+    /// The FluidAudio Unified checkpoint family, for models that run on `UnifiedAsrManager`.
+    var unifiedFamily: UnifiedModelFamily? {
+        switch self {
+        case .parakeetUnified: .parakeetEnglish
+        case .nemotronUnified: .nemotronMultilingual(.auto)
+        default: nil
         }
     }
 
@@ -252,7 +295,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         switch self {
         case .parakeetRedux: .parakeet
         case .phonon25: .phonon
-        case .nemotron35: .nemotron
+        case .nemotron35, .nemotronUnified: .nemotron
+        case .barkClean: .bark
+        case .canary1bV2: .canary
+        case .fluidSpeechPro: .fluidVoice
         case .appleSpeech: .apple
         case .parakeetUnified, .parakeetTdtCtc110m, .parakeetRealtimeEou120m, .parakeetV3:
             .parakeet
@@ -264,6 +310,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
     var whisperVariant: String? {
         switch self {
         case .parakeetRedux, .phonon25, .nemotron35: nil
+        case .barkClean, .nemotronUnified, .canary1bV2, .fluidSpeechPro: nil
         case .appleSpeech: nil
         case .whisperTinyEnglish:
             "tiny.en"
@@ -284,7 +331,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
     }
 
     var isAvailable: Bool {
-        if self == .parakeetRedux || self == .phonon25 || self == .nemotron35 {
+        if [.parakeetRedux, .phonon25, .nemotron35, .barkClean, .nemotronUnified, .canary1bV2, .fluidSpeechPro].contains(self) {
             if #available(iOS 18, *) { return true }
             return false
         }
@@ -304,6 +351,9 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
     case parakeet
     case phonon
     case nemotron
+    case canary
+    case bark
+    case fluidVoice
     case whisper
     case apple
 
@@ -313,6 +363,9 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
         switch self {
         case .phonon: "Phonon"
         case .nemotron: "Nemotron"
+        case .canary: "Canary"
+        case .bark: "Bark"
+        case .fluidVoice: "Fluid Speech"
         case .parakeet:
             "Parakeet"
         case .apple: "Apple"
@@ -326,7 +379,8 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
         case .parakeet:
             LocalTranscriptionModel.parakeetModels.filter(\.isAvailable)
         case .phonon: LocalTranscriptionModel.availableModels.filter { $0.family == .phonon }
-        case .nemotron: LocalTranscriptionModel.availableModels.filter { $0.family == .nemotron }
+        case .nemotron, .canary, .bark, .fluidVoice:
+            LocalTranscriptionModel.availableModels.filter { $0.family == self }
         case .apple: LocalTranscriptionModel.availableModels.filter { $0.family == .apple }
         case .whisper:
             LocalTranscriptionModel.whisperModels

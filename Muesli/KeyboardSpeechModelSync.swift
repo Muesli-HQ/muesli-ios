@@ -23,7 +23,8 @@ enum KeyboardSpeechModelSync {
         case .nemotron35: .nemotron
         case .parakeetRealtimeEou120m: .eou320
         case .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish, .whisperLargeTurbo: .whisper
-        case .appleSpeech: nil
+        // App only until each is measured against the keyboard's memory limit.
+        case .appleSpeech, .barkClean, .nemotronUnified, .canary1bV2, .fluidSpeechPro: nil
         }
     }
 

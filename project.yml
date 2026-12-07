@@ -108,9 +108,11 @@ targets:
       - package: FluidAudio
       - package: TelemetryDeck
       - package: WhisperKit
-      # Transcript cleanup (Qwen 0.8B on MLX); app only, never the keyboard.
+      # Transcript cleanup (Qwen 0.8B) and Fluid Speech Pro on MLX; app only, never the keyboard.
       - package: MLXSwift
         product: MLX
+      - package: MLXSwift
+        product: MLXNN
       - package: MLXSwiftLM
         product: MLXLLM
       - package: MLXSwiftLM
@@ -156,9 +158,11 @@ targets:
       - package: FluidAudio
       - package: TelemetryDeck
       - package: WhisperKit
-      # Transcript cleanup (Qwen 0.8B on MLX); app only, never the keyboard.
+      # Transcript cleanup (Qwen 0.8B) and Fluid Speech Pro on MLX; app only, never the keyboard.
       - package: MLXSwift
         product: MLX
+      - package: MLXSwift
+        product: MLXNN
       - package: MLXSwiftLM
         product: MLXLLM
       - package: MLXSwiftLM

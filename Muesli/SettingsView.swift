@@ -535,6 +535,15 @@ struct SettingsView: View {
             )
         }
         let canDelete = isDownloaded && model != .appleSpeech
+        // The active model can be idle and missing after it is deleted;
+        // it then needs its own Download button.
+        let needsDownload = isSelected && !isDownloaded && coordinator.modelPreparation.phase == .idle
+        if needsDownload {
+            ModelCardButton(title: "Download", systemImage: "arrow.down.circle") {
+                coordinator.selectTranscriptionModel(model)
+            }
+            .accessibilityIdentifier("model.download.\(model.rawValue)")
+        }
         if !isSelected || canDelete {
             HStack(spacing: MuesliTheme.spacing8) {
                 if !isSelected {

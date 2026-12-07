@@ -298,6 +298,7 @@ enum ModelCatalogState: Equatable {
 /// Provider branding is independent of download and runtime readiness.
 struct TranscriptionModelLogo: View {
     let model: LocalTranscriptionModel
+    var size: CGFloat = 34
 
     var body: some View {
         Group {
@@ -314,12 +315,12 @@ struct TranscriptionModelLogo: View {
             } else {
                 OpenAILogoShape()
                     .fill(MuesliTheme.textPrimary)
-                    .frame(width: 25, height: 25)
+                    .frame(width: size * 0.74, height: size * 0.74)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 34, height: 34)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.24))
         .accessibilityHidden(true)
     }
 }

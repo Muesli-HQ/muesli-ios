@@ -1,32 +1,29 @@
 import SwiftUI
 
-/// Settings card for the cleanup model: what it does, and its download.
+/// Settings card for the cleanup model, in the same layout as the
+/// transcription model cards.
 struct CleanupModelCard: View {
     private var store: CleanupModelStore { .shared }
     @State private var isRemoveConfirmationPresented = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
-            VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-                Label("Cleanup", systemImage: "wand.and.sparkles")
-                    .font(MuesliTheme.headline())
-                    .foregroundStyle(MuesliTheme.textPrimary)
-                Text("Optional pass after transcription that removes filler words, follows spoken corrections, formats lists, and fixes obvious dictation errors. Turn it on in Keyboard and Voice Notes.")
-                    .font(MuesliTheme.caption())
-                    .foregroundStyle(MuesliTheme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Divider().overlay(MuesliTheme.surfaceBorder)
-            VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-                Text(store.release.name)
-                    .font(MuesliTheme.headline())
-                    .foregroundStyle(MuesliTheme.textPrimary)
-                Text("Fine-tuned from Qwen3.5 0.8B. Runs on this \(DeviceKind.name), so nothing you say leaves it.")
-                    .font(MuesliTheme.caption())
-                    .foregroundStyle(MuesliTheme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            status
+            Text("Optional pass after transcription that removes filler words, follows spoken corrections, formats lists, and fixes obvious dictation errors. Turn it on in Keyboard and Voice Notes.")
+                .font(MuesliTheme.caption())
+                .foregroundStyle(MuesliTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ModelCard(
+                title: store.release.name,
+                size: Self.size(store.release.totalBytes),
+                description: "Cleans up dictation on this \(DeviceKind.name), so nothing you say leaves it.",
+                languagesNote: "Languages: English",
+                credits: "Fine-tuned from [Qwen3.5 0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) · [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)",
+                badge: store.state == .ready ? .downloaded : nil,
+                logo: { logo },
+                controls: { controls }
+            )
+            .accessibilityIdentifier("model.card.cleanup")
         }
         .confirmationDialog(
             "Delete the cleanup model?",
@@ -41,16 +38,23 @@ struct CleanupModelCard: View {
         }
     }
 
+    private var logo: some View {
+        Image(systemName: "wand.and.sparkles")
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(MuesliTheme.accent)
+            .frame(width: 40, height: 40)
+            .background(MuesliTheme.accentSubtle)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
     @ViewBuilder
-    private var status: some View {
+    private var controls: some View {
         switch store.state {
         case .notDownloaded:
-            Button("Download · \(Self.size(store.release.totalBytes))", systemImage: "arrow.down.circle") {
+            ModelCardButton(title: "Download", systemImage: "arrow.down.circle") {
                 store.download()
             }
-            .buttonStyle(.bordered)
-            .tint(MuesliTheme.accent)
-            .frame(minHeight: 44)
         case .downloading(let received):
             VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
                 ProgressView(value: store.progress)
@@ -75,24 +79,18 @@ struct CleanupModelCard: View {
             }
             .frame(minHeight: 44)
         case .ready:
-            HStack {
-                Label("Downloaded · \(Self.size(store.release.totalBytes))", systemImage: "checkmark.circle.fill")
-                    .font(MuesliTheme.caption())
-                    .foregroundStyle(MuesliTheme.textSecondary)
-                Spacer()
-                Button("Delete", role: .destructive) { isRemoveConfirmationPresented = true }
-                    .font(MuesliTheme.caption())
-                    .frame(minHeight: 44)
+            ModelCardDeleteButton(modelName: store.release.name) {
+                isRemoveConfirmationPresented = true
             }
+            .accessibilityIdentifier("model.remove.cleanup")
         case .failed(let message):
             VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
                 Text(message)
                     .font(MuesliTheme.caption())
                     .foregroundStyle(MuesliTheme.destructive)
-                Button("Try again", systemImage: "arrow.clockwise") { store.download() }
-                    .buttonStyle(.bordered)
-                    .tint(MuesliTheme.accent)
-                    .frame(minHeight: 44)
+                ModelCardButton(title: "Try again", systemImage: "arrow.clockwise") {
+                    store.download()
+                }
             }
         }
     }

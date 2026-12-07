@@ -508,7 +508,7 @@ final class MuesliSmokeUITests: XCTestCase {
 
         XCTAssertTrue(app.otherElements["Transcription model"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Prepare Model"].exists)
-        XCTAssertTrue(app.staticTexts["Downloaded Models"].exists)
+        XCTAssertTrue(app.otherElements["model.card.parakeet-tdt-ctc-110m"].exists)
 
         let removeModel = app.buttons["model.remove.parakeet-tdt-ctc-110m"]
         let tabBar = app.buttons["tab.settings"]
@@ -528,6 +528,12 @@ final class MuesliSmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Remove Download"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["Cancel"].exists)
         app.buttons["Cancel"].tap()
+
+        for _ in 0..<4 where !app.buttons["Cleanup"].isHittable {
+            app.swipeDown()
+        }
+        app.buttons["Cleanup"].tap()
+        XCTAssertTrue(app.otherElements["model.card.cleanup"].waitForExistence(timeout: 3))
     }
 
     func testVoiceNotePreviewExpandsAndShowsMetadataBadges() {

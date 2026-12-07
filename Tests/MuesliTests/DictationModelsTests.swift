@@ -77,7 +77,32 @@ final class DictationModelsTests: XCTestCase {
     func testFillerWordFilterRemovesCommonDisfluencies() {
         let filtered = FillerWordFilter.apply("um you know, muesli is kind of working")
 
-        XCTAssertEqual(filtered, "Muesli is working")
+        XCTAssertEqual(filtered, "Muesli is kind of working")
+    }
+
+    func testFillerWordFilterHandlesPunctuationAroundFillers() {
+        XCTAssertEqual(FillerWordFilter.apply("Um, so we should, uh, meet tomorrow."), "So we should meet tomorrow.")
+        XCTAssertEqual(FillerWordFilter.apply("It works. Um, let's ship it."), "It works. Let's ship it.")
+        XCTAssertEqual(FillerWordFilter.apply("And then, um."), "And then.")
+        XCTAssertEqual(FillerWordFilter.apply("Is that right, uh?"), "Is that right?")
+        XCTAssertEqual(FillerWordFilter.apply("Hmm, umm, I mean, let's go"), "Let's go")
+    }
+
+    func testFillerWordFilterRemovesCommaPhrasesOnly() {
+        XCTAssertEqual(FillerWordFilter.apply("It was, like, huge and I like it."), "It was huge and I like it.")
+        XCTAssertEqual(FillerWordFilter.apply("Do you know where it is?"), "Do you know where it is?")
+        XCTAssertEqual(FillerWordFilter.apply("What I mean is simple."), "What I mean is simple.")
+    }
+
+    func testFillerWordFilterKeepsContentWords() {
+        XCTAssertEqual(FillerWordFilter.apply("What kind of car is it, sort of red?"), "What kind of car is it, sort of red?")
+        XCTAssertEqual(FillerWordFilter.apply("Uh-huh, that's right. Mhm."), "Uh-huh, that's right. Mhm.")
+        XCTAssertEqual(FillerWordFilter.apply("Take him to the ER near UM hospital."), "Take him to the ER near UM hospital.")
+        XCTAssertEqual(FillerWordFilter.apply("The drummer said ahoy to Umar."), "The drummer said ahoy to Umar.")
+    }
+
+    func testFillerWordFilterKeepsLineBreaks() {
+        XCTAssertEqual(FillerWordFilter.apply("First line\num, second line"), "First line\nSecond line")
     }
 
     func testCustomWordMatcherAppliesPhraseReplacement() {

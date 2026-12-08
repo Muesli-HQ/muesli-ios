@@ -63,4 +63,18 @@ final class TranscriptCleanupPromptTests: XCTestCase {
             "model\nNumber two."
         )
     }
+
+    func testKeepsAHeadingTheUserDictated() {
+        XCTAssertEqual(
+            TranscriptCleanupPrompt.check("Output: Send the revised agenda.", input: "output: send the revised agenda").text,
+            "Output: Send the revised agenda."
+        )
+        XCTAssertEqual(TranscriptCleanupPrompt.check("Output: Send it to Priya.", input: "send it to priya").text, "Send it to Priya.")
+    }
+
+    func testKeepsInputWhenTheModelAnswersInsteadOfCleaning() {
+        let input = "what time is the next train to boston"
+        XCTAssertTrue(TranscriptCleanupPrompt.check("I don't have access to train schedules.", input: input).didFallback)
+        XCTAssertFalse(TranscriptCleanupPrompt.check("What time is the next train to Boston?", input: input).didFallback)
+    }
 }

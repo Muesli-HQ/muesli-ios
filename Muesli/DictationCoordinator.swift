@@ -3042,8 +3042,9 @@ final class DictationCoordinator {
         guard !fromKeyboard, TranscriptCleanupPreferences.isEnabled(), CleanupModelStore.shared.isReady else { return text }
         statusText = "Cleaning up"
         guard let cleaned = await TranscriptCleaner.clean(text, source: "voice_note") else { return text }
-        // The model can respell names, so the user's dictionary has the last word.
-        guard MuesliPreferences.customDictionaryEnabled,
+        // The model can respell names, so the user's dictionary has the last
+        // word. `text` already had it applied, so unchanged text skips it.
+        guard cleaned != text, MuesliPreferences.customDictionaryEnabled,
               let customWords = try? store.customWords(), !customWords.isEmpty else { return cleaned }
         return CustomWordMatcher.apply(text: cleaned, customWords: customWords)
     }

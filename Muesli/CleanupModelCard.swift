@@ -16,7 +16,7 @@ struct CleanupModelCard: View {
             ModelCard(
                 title: store.release.name,
                 size: Self.size(store.release.totalBytes),
-                description: "Cleans up dictation on this \(DeviceKind.name), so nothing you say leaves it.",
+                description: "Runs on this \(DeviceKind.name). Your words aren't sent anywhere to be cleaned.",
                 languagesNote: "Languages: English",
                 credits: "Fine-tuned from [Qwen3.5 0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) · [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)",
                 badge: store.state == .ready ? .downloaded : nil,

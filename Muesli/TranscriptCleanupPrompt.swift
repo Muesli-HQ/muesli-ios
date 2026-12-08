@@ -44,7 +44,7 @@ enum TranscriptCleanupPrompt {
     /// Returns the cleaned text, or the input when the reply looks wrong: cut
     /// off, empty, much longer than the input, or an assistant-style answer.
     static func check(_ output: String, input: String, generationCompleted: Bool = true) -> Verdict {
-        let cleaned = normalize(stripLeadingMarkers(output, input: input))
+        let cleaned = normalize(stripLeadingMarkers(output, input: input), input: input)
         let rejected = !generationCompleted || cleaned.isEmpty || cleaned.count > input.count * 3
             || shouldFallbackToInput(cleaned: cleaned, input: input)
         return Verdict(text: rejected ? input : cleaned, didFallback: rejected)
@@ -78,9 +78,9 @@ enum TranscriptCleanupPrompt {
 
     // MARK: - (macOS `TranscriptCleanupClient.cleanOutput`)
 
-    static func normalize(_ text: String) -> String {
+    static func normalize(_ text: String, input: String = "") -> String {
         guard !text.isEmpty else { return text }
-        var result = stripWrappers(text)
+        var result = stripWrappers(text, input: input)
         result = result.replacingOccurrences(of: #"\r\n?"#, with: "\n", options: .regularExpression)
         result = result.replacingOccurrences(of: #"[ \t]+([,;:!?]|\.(?![./\w]))"#, with: "$1", options: .regularExpression)
         result = result.replacingOccurrences(of: #"(?<=\S)[ \t]{2,}"#, with: " ", options: .regularExpression)
@@ -92,9 +92,15 @@ enum TranscriptCleanupPrompt {
 
     // MARK: - (macOS `Qwen3PostProcessorOutputCleaner`)
 
-    static func stripWrappers(_ text: String) -> String {
+    private static let headingLabel =
+        #"(?im)^\s*(?:[#>*-]+\s*)?(?:\*\*|__)?(?:transcription|cleaned transcription|output|response)(?:\*\*|__)?\s*:\s*"#
+
+    /// Removes wrappers the model adds. A heading such as "Output:" stays when
+    /// the user dictated it.
+    static func stripWrappers(_ text: String, input: String = "") -> String {
         guard !text.isEmpty else { return text }
-        let rules: [(String, String)] = [
+        let userDictatedHeading = input.range(of: headingLabel, options: .regularExpression) != nil
+        var rules: [(String, String)] = [
             (#"<think>[\s\S]*?</think>"#, " "),
             (#"(?is)<think\b[^>]*>[\s\S]*$"#, " "),
             (#"<\|im_(?:start|end)\|>"#, " "),
@@ -102,11 +108,11 @@ enum TranscriptCleanupPrompt {
             (#"```"#, " "),
             (#"^`+|`+$"#, " "),
             (#"\[end of text\]"#, " "),
-            (#"(?im)^\s*(?:[#>*-]+\s*)?(?:\*\*|__)?(?:transcription|cleaned transcription|output|response)(?:\*\*|__)?\s*:\s*"#, ""),
             (#"(?im)^\s*(?:\*\*|__)([^*\n_]{1,80})(?:\*\*|__)\s*$"#, "$1"),
             (#"(?<=\S)[ \t]{2,}"#, " "),
             (#"[ \t]+([,;:!?]|\.(?![./\w]))"#, "$1"),
         ]
+        if !userDictatedHeading { rules.insert((headingLabel, ""), at: 7) }
         var result = text
         for (pattern, template) in rules {
             result = result.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
@@ -125,6 +131,7 @@ enum TranscriptCleanupPrompt {
             "grammar/spelling:", "meaning:", "remove the filler word",
         ]
         if assistantMarkers.contains(where: { lower.contains($0) }) { return true }
+        if repliesInsteadOfCleaning(trimmed, input: input) { return true }
 
         let inputLength = max(input.trimmingCharacters(in: .whitespacesAndNewlines).count, 1)
         // Cleanup should usually compress text. Treat expansion as a hallucination
@@ -133,6 +140,23 @@ enum TranscriptCleanupPrompt {
         if inputLength < 50 { return expansion > 4.0 && trimmed.count > 80 }
         if inputLength < 150 { return expansion > 2.5 && trimmed.count > 150 }
         return expansion > 2.0 && trimmed.count > 200
+    }
+
+    /// Cleanup keeps the speaker's words. A reply that mostly uses other words
+    /// ("I don't have access to train schedules.") answered the dictation
+    /// instead of cleaning it.
+    static func repliesInsteadOfCleaning(_ output: String, input: String) -> Bool {
+        let outputWords = contentWords(output)
+        guard outputWords.count >= 4 else { return false }
+        let inputWords = Set(contentWords(input))
+        let kept = outputWords.filter(inputWords.contains).count
+        return Double(kept) / Double(outputWords.count) < 0.5
+    }
+
+    private static func contentWords(_ text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.letters.union(.decimalDigits).union(CharacterSet(charactersIn: "'’")).inverted)
+            .filter { $0.count >= 3 }
     }
 
     private static func isPlaceholderOutput(_ text: String) -> Bool {

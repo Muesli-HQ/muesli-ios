@@ -282,7 +282,7 @@ struct OpenSourceLibrary: Identifiable, Equatable {
             license: "CC BY 4.0",
             detail: "Speech model by Conway Research, converted to Core ML by FluidInference.",
             icon: "waveform",
-            url: URL(string: "https://huggingface.co/LoyalAI")!
+            url: URL(string: "https://huggingface.co/FluidInference/bark-3.0-coreml")!
         ),
         OpenSourceLibrary(
             id: "canary-1b-v2",

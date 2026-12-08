@@ -4394,10 +4394,11 @@ final class DictationCoordinator {
             modelPreparationTask = nil
             modelPrewarmTask?.cancel()
             modelPrewarmTask = nil
+            await engine.unloadModel(model)
         }
-        // Also frees the previous model if it's still loaded while another
-        // one downloads. Does nothing for a model that isn't loaded.
-        await engine.unloadModel(model)
+        // A model that isn't active is left to the engine, which replaces it
+        // when it loads the active one. Unloading it here could cancel the
+        // active model's preparation.
 
         try await Task.detached(priority: .userInitiated) {
             try ModelBackgroundDownloadService.removeDownloadedModel(model)

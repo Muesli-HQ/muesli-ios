@@ -4387,6 +4387,10 @@ final class DictationCoordinator {
             refreshDownloadedModels()
             isRemovingTranscriptionModel = false
             publishKeyboardModelCatalog()
+            // A model picked while this one was being deleted couldn't start
+            // preparing then. Does nothing if the active model is ready or
+            // preparing, or is the one just deleted.
+            automaticallyPrepareSelectedModelIfNeeded()
         }
 
         if selectedTranscriptionModel == model {

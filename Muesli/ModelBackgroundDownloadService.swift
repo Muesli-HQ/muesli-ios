@@ -691,6 +691,13 @@ struct ModelDownloadSpec: Sendable {
             requiredModels = []
             requiredSupportingFiles = FluidSpeechMLX.files
             repoRoot = fluidAudioModelsRoot.appendingPathComponent("fluid-speech-pro-mlx", isDirectory: true)
+        case .cohereNano:
+            // MLX weights, like Fluid Speech Pro.
+            remotePath = "Muesli-HQ/cohere-transcribe-2.0-nano-mlx-8bit"
+            subPath = nil
+            requiredModels = []
+            requiredSupportingFiles = CohereTranscribeMLX.files
+            repoRoot = fluidAudioModelsRoot.appendingPathComponent("cohere-transcribe-2.0-nano-mlx-8bit", isDirectory: true)
         case .nemotron35:
             remotePath = "FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML"
             subPath = "multilingual/2240ms"
@@ -745,6 +752,7 @@ struct ModelDownloadSpec: Sendable {
         case .nemotronUnified: "bd13ddde81d3134719c520845346b3252daf3175"
         case .canary1bV2: "224631d3724c8f34c2d4d99b92e7e26cd6d2f93b"
         case .fluidSpeechPro: "aeb1d4e43487586b15d86c0a1dd4511e1cf6b7a0"
+        case .cohereNano: "9bd937936d9fedc146260b06459d912168f26ed0"
         default: "main"
         }
     }

@@ -304,8 +304,10 @@ struct TranscriptionModelLogo: View {
         Group {
             if model.family == .apple {
                 Image(systemName: "apple.logo").font(.title2)
-            } else if [.parakeet, .nemotron, .canary, .bark, .fluidVoice].contains(model.family) {
-                Image(model.family == .bark ? "LoyalLogo" : model.family == .fluidVoice ? "FluidVoiceLogo" : "NvidiaLogo")
+            } else if [.parakeet, .nemotron, .canary, .bark, .fluidVoice, .cohere].contains(model.family) {
+                Image(model.family == .bark ? "LoyalLogo"
+                    : model.family == .fluidVoice ? "FluidVoiceLogo"
+                    : model.family == .cohere ? "CohereLogo" : "NvidiaLogo")
                     .resizable()
                     .scaledToFit()
                     .padding(4)

@@ -285,6 +285,14 @@ struct OpenSourceLibrary: Identifiable, Equatable {
             url: URL(string: "https://huggingface.co/FluidInference/bark-3.0-coreml")!
         ),
         OpenSourceLibrary(
+            id: "cohere-transcribe-nano",
+            name: "Cohere Transcribe 2 Nano",
+            license: "Apache 2.0",
+            detail: "Speech model by Cohere Labs, converted to MLX by Muesli.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano")!
+        ),
+        OpenSourceLibrary(
             id: "canary-1b-v2",
             name: "NVIDIA Canary 1B v2",
             license: "CC BY 4.0",

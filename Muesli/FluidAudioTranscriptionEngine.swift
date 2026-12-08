@@ -29,6 +29,7 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
     private var isLoadingUnified = false
     private var canaryManager: CanaryManager?
     private var fluidSpeech: FluidSpeechMLX?
+    private var cohere: CohereTranscribeMLX?
     private var isLoadingCatalogModel = false
     private var modelGeneration = UUID()
     private var manager: AsrManager?
@@ -55,6 +56,7 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         isLoadingUnified = false
         canaryManager = nil
         fluidSpeech = nil
+        cohere = nil
         isLoadingCatalogModel = false
         manager = nil
         streamingManager = nil
@@ -73,6 +75,7 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         if model.unifiedFamily != nil { return unifiedManager != nil }
         if model == .canary1bV2 { return canaryManager != nil }
         if model == .fluidSpeechPro { return fluidSpeech != nil }
+        if model == .cohereNano { return cohere != nil }
         if model == .nemotron35 { return nemotronManager != nil }
         if model.family == .whisper {
             return loadedWhisperModel == model && whisperRuntime != nil
@@ -98,6 +101,7 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         isLoadingUnified = false
         canaryManager = nil
         fluidSpeech = nil
+        cohere = nil
         isLoadingCatalogModel = false
         manager = nil
         streamingManager = nil
@@ -130,6 +134,8 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             _ = try await loadedCanaryManager(progress: progress)
         } else if selectedModel == .fluidSpeechPro {
             _ = try await loadedFluidSpeech(onCPU: await Self.isInBackground(), progress: progress)
+        } else if selectedModel == .cohereNano {
+            _ = try await loadedCohere(onCPU: await Self.isInBackground(), progress: progress)
         } else if selectedModel.family == .whisper {
             _ = try await loadedWhisperRuntime(progress: progress)
         } else if selectedModel.supportsRealtimeStreaming {
@@ -163,6 +169,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         }
         if selectedModel == .fluidSpeechPro {
             return try await transcribeWithFluidSpeech(audioURL: audioURL, progress: progress)
+        }
+        if selectedModel == .cohereNano {
+            return try await transcribeWithCohere(audioURL: audioURL, progress: progress)
         }
         if selectedModel.unifiedFamily != nil {
             let manager = try await loadedUnifiedManager { fraction, message in
@@ -503,6 +512,49 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         fluidSpeech = model
         progress?(1, "Fluid Speech Pro ready")
         return model
+    }
+
+    private func loadedCohere(onCPU: Bool, progress: (@Sendable (Double, String?) -> Void)?) async throws -> CohereTranscribeMLX {
+        let generation = modelGeneration
+        while isLoadingCatalogModel {
+            try await Task.sleep(for: .milliseconds(150))
+            guard generation == modelGeneration else { throw CancellationError() }
+        }
+        try Task.checkCancellation()
+        guard selectedModel == .cohereNano, generation == modelGeneration else { throw CancellationError() }
+        if let cohere { return cohere }
+        isLoadingCatalogModel = true
+        defer { if generation == modelGeneration { isLoadingCatalogModel = false } }
+        let directory = try localModelDirectory(for: .cohereNano)
+        progress?(0.9, "Loading downloaded model...")
+        let model = try Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
+            try CohereTranscribeMLX(directory: directory)
+        }
+        try Task.checkCancellation()
+        guard generation == modelGeneration else { throw CancellationError() }
+        cohere = model
+        progress?(1, "Cohere Nano ready")
+        return model
+    }
+
+    /// Cohere picks GPU or CPU per 35-second chunk, so the rest of a long
+    /// recording runs on the CPU once Muesli leaves the foreground.
+    private func transcribeWithCohere(audioURL: URL,
+        progress: (@Sendable (TranscriptionProgressUpdate) -> Void)?) async throws -> DetailedTranscriptionResult {
+        let onCPU = await Self.isInBackground()
+        let samples = try AudioConverter().resampleAudioFile(audioURL)
+        let model = try await loadedCohere(onCPU: onCPU) { fraction, message in
+            progress?(.init(fractionCompleted: fraction, message: message))
+        }
+        progress?(.init(fractionCompleted: 0, message: "Transcribing"))
+        let text = try model.transcribe(samples: samples) { fraction in
+            progress?(.init(fractionCompleted: fraction, message: "Transcribing"))
+        }
+        return DetailedTranscriptionResult(
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            duration: Double(samples.count) / 16_000,
+            tokens: []
+        )
     }
 
     /// Fluid Speech Pro decodes up to a minute at a time. Longer audio is split

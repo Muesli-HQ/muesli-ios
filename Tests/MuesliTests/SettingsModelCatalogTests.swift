@@ -172,7 +172,7 @@ final class SettingsModelCatalogTests: XCTestCase {
             OpenSourceLibrary.all.map(\.id),
             [
                 "fluidaudio", "whisperkit", "mlx-swift", "swift-transformers", "qwen35",
-                "parakeet-redux", "phonon-25", "nemotron-unified", "fluid-speech-pro", "bark-3-clean", "canary-1b-v2",
+                "parakeet-redux", "phonon-25", "nemotron-unified", "fluid-speech-pro", "bark-3-clean", "cohere-transcribe-nano", "canary-1b-v2",
                 "telemetrydeck", "sqlite",
             ]
         )

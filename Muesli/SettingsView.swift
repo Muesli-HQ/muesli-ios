@@ -36,11 +36,15 @@ struct SettingsView: View {
     @State private var isModelRemovalConfirmationPresented = false
     @State private var modelBeingRemoved: LocalTranscriptionModel?
     @State private var modelRemovalErrorMessage: String?
+    @State private var modelsTab: ModelsTab = .dictation
+    @State private var shownModelVariants: [LocalTranscriptionModelFamily: LocalTranscriptionModel] = [:]
     @State private var isActionButtonOnboardingPresented = false
     @AppStorage(
         InKeyboardDictationPreferences.liveTranscriptKey,
         store: InKeyboardDictationPreferences.sharedDefaults
     ) private var inKeyboardLiveTranscript = InKeyboardDictationPreferences.liveTranscriptByDefault
+    @AppStorage(TranscriptCleanupPreferences.voiceNotesKey) private var cleanUpVoiceNotes = false
+    private var cleanupModel: CleanupModelStore { .shared }
 
 
     var body: some View {
@@ -305,6 +309,8 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
                 SettingsMicrophonePicker(selection: $microphonePreference)
                 Divider().overlay(MuesliTheme.surfaceBorder)
+                cleanupToggle(title: "Clean up voice notes", detail: nil, isOn: $cleanUpVoiceNotes)
+                Divider().overlay(MuesliTheme.surfaceBorder)
                 SettingsToggleRow(
                     icon: "waveform.badge.mic",
                     title: "Voice Note Live Activities",
@@ -326,6 +332,20 @@ struct SettingsView: View {
             }
             .padding(MuesliTheme.spacing16)
         }
+    }
+
+    /// Cleanup is switched on per recording type; the model itself is shown in Models.
+    private func cleanupToggle(title: String, detail: String?, isOn: Binding<Bool>) -> some View {
+        let summary = cleanupModel.isReady
+            ? "Remove fillers, follow spoken corrections and format lists on this \(DeviceKind.name)."
+            : "Download the cleanup model in Models first."
+        return SettingsToggleRow(
+            icon: "wand.and.sparkles",
+            title: title,
+            detail: [summary, detail].compactMap { $0 }.joined(separator: " "),
+            isOn: isOn
+        )
+        .disabled(!cleanupModel.isReady && !isOn.wrappedValue)
     }
 
     private var keyboardSessionBinding: Binding<Bool> {
@@ -361,125 +381,191 @@ struct SettingsView: View {
         }
     }
 
+    private enum ModelsTab: String, CaseIterable, Identifiable {
+        case dictation = "Dictation"
+        case cleanup = "Cleanup"
+        var id: Self { self }
+    }
+
     private var modelSettings: some View {
         VStack(alignment: .leading, spacing: MuesliTheme.spacing16) {
-            MuesliSurface(cornerRadius: MuesliTheme.cornerLarge) {
-                VStack(alignment: .leading, spacing: MuesliTheme.spacing16) {
-                    TranscriptionModelSelector(
-                        selection: $coordinator.selectedTranscriptionModel,
-                        downloadedModels: coordinator.downloadedTranscriptionModels,
-                        showsHeader: false,
-                        compact: true,
-                        preparation: coordinator.modelPreparation,
-                        onSelect: coordinator.selectTranscriptionModel
-                    )
-                    ModelReadinessView(
-                        state: coordinator.modelPreparation,
-                        modelName: coordinator.selectedTranscriptionModel.shortName,
-                        retry: coordinator.prepareModel
-                    )
+            Picker("Model type", selection: $modelsTab) {
+                ForEach(ModelsTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
                 }
-                .padding(MuesliTheme.spacing16)
             }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("models.tab")
 
-            if !downloadedTranscriptionModels.isEmpty || modelRemovalErrorMessage != nil {
-                downloadedModelsSettings
+            switch modelsTab {
+            case .dictation:
+                transcriptionModelCards
+            case .cleanup:
+                CleanupModelCard()
             }
         }
     }
 
-    private var downloadedModelsSettings: some View {
-        MuesliSurface(cornerRadius: MuesliTheme.cornerLarge) {
-            VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
-                VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-                    Label("Downloaded Models", systemImage: "internaldrive")
-                        .font(MuesliTheme.headline())
-                        .foregroundStyle(MuesliTheme.textPrimary)
-                }
-
-                if let modelRemovalErrorMessage {
-                    Label(modelRemovalErrorMessage, systemImage: "exclamationmark.triangle.fill")
-                        .font(MuesliTheme.captionMedium())
-                        .foregroundStyle(MuesliTheme.destructive)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if downloadedTranscriptionModels.isEmpty {
-                    Text("No transcription models are stored locally.")
-                        .font(MuesliTheme.callout())
-                        .foregroundStyle(MuesliTheme.textTertiary)
-                        .padding(.vertical, MuesliTheme.spacing4)
-                } else {
-                    ForEach(Array(downloadedTranscriptionModels.enumerated()), id: \.element.id) { index, model in
-                        if index > 0 {
-                            Divider().overlay(MuesliTheme.surfaceBorder)
-                        }
-                        downloadedModelRow(model)
-                    }
-                }
-
-                if !coordinator.canRemoveDownloadedModels,
-                   modelBeingRemoved == nil,
-                   !downloadedTranscriptionModels.isEmpty {
-                    Text("Finish the current recording, transcription, or model download before removing a model.")
-                        .font(MuesliTheme.caption())
-                        .foregroundStyle(MuesliTheme.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+    private var transcriptionModelCards: some View {
+        VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
+            if let modelRemovalErrorMessage {
+                Label(modelRemovalErrorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(MuesliTheme.captionMedium())
+                    .foregroundStyle(MuesliTheme.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(MuesliTheme.spacing16)
+            if !coordinator.canRemoveDownloadedModels, modelBeingRemoved == nil, !downloadedTranscriptionModels.isEmpty {
+                Text("Finish the current recording, transcription, or model download before removing a model.")
+                    .font(MuesliTheme.caption())
+                    .foregroundStyle(MuesliTheme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(LocalTranscriptionModelFamily.allCases.filter { !$0.models.isEmpty }) { family in
+                transcriptionModelCard(family)
+            }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Transcription model")
     }
 
-    private func downloadedModelRow(_ model: LocalTranscriptionModel) -> some View {
-        HStack(spacing: MuesliTheme.spacing12) {
-            TranscriptionModelLogo(model: model)
+    /// The variant a family's card shows: the one picked in its menu, else the
+    /// active model, else the first downloaded one, else the first.
+    private func shownVariant(of family: LocalTranscriptionModelFamily) -> LocalTranscriptionModel {
+        let models = family.models
+        if let shown = shownModelVariants[family], models.contains(shown) { return shown }
+        if models.contains(coordinator.selectedTranscriptionModel) { return coordinator.selectedTranscriptionModel }
+        return models.first { coordinator.downloadedTranscriptionModels.contains($0) } ?? models[0]
+    }
 
-            VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-                HStack(spacing: MuesliTheme.spacing4) {
-                    Text(model.displayName)
-                        .font(.system(.subheadline, design: .rounded, weight: .semibold))
-                        .minimumScaleFactor(0.85)
-                        .foregroundStyle(MuesliTheme.textPrimary)
-                        .lineLimit(1)
-                    if model == coordinator.selectedTranscriptionModel && coordinator.modelPreparation.isReady {
-                        Text("Active")
-                            .font(MuesliTheme.captionMedium())
-                            .foregroundStyle(MuesliTheme.accent)
-                            .padding(.horizontal, MuesliTheme.spacing8)
-                            .padding(.vertical, 2)
-                            .background(MuesliTheme.accentSubtle)
-                            .clipShape(Capsule())
-                    }
-                }
-                Text(model.estimatedSizeLabel)
+    /// One card per model family, like the Mac. Families with several
+    /// variants get a Variant menu, and the card describes the chosen one.
+    private func transcriptionModelCard(_ family: LocalTranscriptionModelFamily) -> some View {
+        let variants = family.models
+        let model = shownVariant(of: family)
+        let isSelected = model == coordinator.selectedTranscriptionModel
+        let isDownloaded = coordinator.downloadedTranscriptionModels.contains(model)
+        let isActive = isSelected && coordinator.modelPreparation.isReady
+        let badge: ModelCardBadge? =
+            isActive ? .active : (isDownloaded && model != .appleSpeech ? .downloaded : nil)
+        let hasVariants = variants.count > 1
+        return ModelCard(
+            title: hasVariants ? family.title : model.displayName,
+            size: hasVariants || model == .appleSpeech ? nil : model.estimatedSizeLabel,
+            description: model.detail,
+            languages: model.inputLanguages,
+            languagesNote: model == .appleSpeech ? "Languages are provided by iOS." : nil,
+            credits: model.credits,
+            badge: badge,
+            logo: { TranscriptionModelLogo(model: model, size: 40) },
+            variantPicker: hasVariants ? { variantPicker(family, variants: variants, shown: model) } : nil,
+            controls: { transcriptionModelControls(model, isSelected: isSelected, isDownloaded: isDownloaded) }
+        )
+        .accessibilityIdentifier("model.card.\(family.rawValue)")
+    }
+
+    private func variantPicker(
+        _ family: LocalTranscriptionModelFamily,
+        variants: [LocalTranscriptionModel],
+        shown: LocalTranscriptionModel
+    ) -> AnyView {
+        AnyView(
+            HStack(spacing: MuesliTheme.spacing8) {
+                Text("Variant")
                     .font(MuesliTheme.caption())
                     .foregroundStyle(MuesliTheme.textSecondary)
-            }
-
-            Spacer(minLength: MuesliTheme.spacing8)
-
-            if modelBeingRemoved == model {
-                ProgressView()
-                    .tint(MuesliTheme.destructive)
-                    .frame(width: 36, height: 36)
-                    .accessibilityLabel("Removing \(model.displayName)")
-            } else {
-                Button {
-                    modelRemovalErrorMessage = nil
-                    modelPendingRemoval = model
-                    isModelRemovalConfirmationPresented = true
+                Menu {
+                    Picker("Variant", selection: Binding(
+                        get: { shown },
+                        set: { shownModelVariants[family] = $0 }
+                    )) {
+                        ForEach(variants) { variant in
+                            Label(variant.displayName, systemImage: variantIcon(variant))
+                                .tag(variant)
+                        }
+                    }
                 } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(MuesliTheme.destructive)
-                        .frame(width: 36, height: 36)
-                        .muesliGlassButton(cornerRadius: 22, tint: MuesliTheme.destructive)
+                    HStack(spacing: MuesliTheme.spacing4) {
+                        Text(shown.displayName)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .font(MuesliTheme.captionMedium())
+                    .foregroundStyle(MuesliTheme.accent)
+                    .padding(.horizontal, MuesliTheme.spacing12)
+                    .frame(minHeight: 32)
+                    .background(MuesliTheme.accentSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))
                 }
-                .buttonStyle(MuesliPressableButtonStyle())
-                .disabled(!coordinator.canRemoveDownloadedModels)
-                .accessibilityLabel("Remove \(model.displayName)")
-                .accessibilityIdentifier("model.remove.\(model.rawValue)")
+                .menuOrder(.fixed)
+                .accessibilityLabel("\(family.title) variant")
+                .accessibilityValue(shown.displayName)
+                .accessibilityIdentifier("model.variant.\(family.rawValue)")
+                Text(shown.estimatedSizeLabel)
+                    .font(MuesliTheme.caption())
+                    .foregroundStyle(MuesliTheme.textTertiary)
+            }
+        )
+    }
+
+    /// Active, downloaded or not, so the menu shows what's on the phone.
+    private func variantIcon(_ model: LocalTranscriptionModel) -> String {
+        if model == coordinator.selectedTranscriptionModel { return "checkmark.circle.fill" }
+        return coordinator.downloadedTranscriptionModels.contains(model) ? "arrow.down.circle.fill" : "arrow.down.circle"
+    }
+
+    @ViewBuilder
+    private func transcriptionModelControls(
+        _ model: LocalTranscriptionModel,
+        isSelected: Bool,
+        isDownloaded: Bool
+    ) -> some View {
+        if isSelected {
+            ModelReadinessView(
+                state: coordinator.modelPreparation,
+                modelName: model.shortName,
+                retry: coordinator.prepareModel
+            )
+        }
+        let canDelete = isDownloaded && model != .appleSpeech
+        // The active model can be idle and missing after it is deleted;
+        // it then needs its own Download button.
+        let needsDownload = isSelected && !isDownloaded && coordinator.modelPreparation.phase == .idle
+        if needsDownload {
+            ModelCardButton(title: "Download", systemImage: "arrow.down.circle") {
+                coordinator.selectTranscriptionModel(model)
+            }
+            .accessibilityIdentifier("model.download.\(model.rawValue)")
+        }
+        if !isSelected || canDelete {
+            HStack(spacing: MuesliTheme.spacing8) {
+                if !isSelected {
+                    ModelCardButton(
+                        title: isDownloaded ? "Set Active" : "Download",
+                        systemImage: isDownloaded ? nil : "arrow.down.circle"
+                    ) {
+                        withAnimation(.snappy(duration: 0.18)) {
+                            coordinator.selectTranscriptionModel(model)
+                        }
+                    }
+                    .accessibilityIdentifier("model.select.\(model.rawValue)")
+                }
+                if canDelete {
+                    if modelBeingRemoved == model {
+                        ProgressView()
+                            .tint(MuesliTheme.destructive)
+                            .frame(width: 44, height: 44)
+                            .accessibilityLabel("Removing \(model.displayName)")
+                    } else {
+                        ModelCardDeleteButton(modelName: model.displayName) {
+                            modelRemovalErrorMessage = nil
+                            modelPendingRemoval = model
+                            isModelRemovalConfirmationPresented = true
+                        }
+                        .disabled(!coordinator.canRemoveDownloadedModels)
+                        .accessibilityIdentifier("model.remove.\(model.rawValue)")
+                    }
+                }
             }
         }
     }
@@ -788,7 +874,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .dictionary:
             "Filler word removal, custom phrases, names, and acronyms."
         case .models:
-            "Choose your transcription model."
+            "Transcription and cleanup models."
         case .aiSummaries:
             "Meeting summary providers, auth, and model selection."
         case .syncPrivacy:

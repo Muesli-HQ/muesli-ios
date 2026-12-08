@@ -3035,6 +3035,20 @@ final class DictationCoordinator {
         TranscriptPostProcessor(store: store).process(text)
     }
 
+    /// Cleans a finished voice note with the cleanup model when the user turned
+    /// it on. Keyboard dictation isn't cleaned. Any failure, rejection or
+    /// timeout keeps `text` unchanged.
+    private func cleanUpTranscript(_ text: String, fromKeyboard: Bool) async -> String {
+        guard !fromKeyboard, TranscriptCleanupPreferences.isEnabled(), CleanupModelStore.shared.isReady else { return text }
+        statusText = "Cleaning up"
+        guard let cleaned = await TranscriptCleaner.clean(text, source: "voice_note") else { return text }
+        // The model can respell names, so the user's dictionary has the last
+        // word. `text` already had it applied, so unchanged text skips it.
+        guard cleaned != text, MuesliPreferences.customDictionaryEnabled,
+              let customWords = try? store.customWords(), !customWords.isEmpty else { return cleaned }
+        return CustomWordMatcher.apply(text: cleaned, customWords: customWords)
+    }
+
     func copyToClipboard(_ result: DictationResult) {
         UIPasteboard.general.string = result.text
         clipboardStatusText = "Copied"
@@ -4494,6 +4508,14 @@ final class DictationCoordinator {
         prewarmModelIfNeeded(reason: "recording_surface")
     }
 
+    /// Loads the cleanup model when the user comes back to Muesli during a
+    /// voice note, since it can't load while the app is in the background.
+    func prewarmCleanupIfRecordingVoiceNote() {
+        guard let activeSession, activeSession.kind == .quickDictation, activeSession.phase == .recording,
+              !isKeyboardHandoffActive else { return }
+        TranscriptCleaner.prewarm()
+    }
+
     func prewarmModelIfNeeded(reason: String) {
         guard !isRemovingTranscriptionModel else { return }
         #if DEBUG
@@ -5202,6 +5224,7 @@ final class DictationCoordinator {
                         }
                     }
                     statusText = "Recording"
+                    if !deliversToKeyboard { TranscriptCleaner.prewarm() }
                     AppTelemetry.signal("dictation_started", parameters: ["source": source])
                     try store.saveStatus(.init(requestID: request.id, phase: .recording))
                     if deliversToKeyboard {
@@ -5705,7 +5728,7 @@ final class DictationCoordinator {
                     )
                 }
 
-                let text: String
+                let transcribedText: String
                 if realtimeText.isEmpty {
                     let outcome = try await runKeyboardTranscriptionJob(
                         audioURL: audioURL,
@@ -5715,10 +5738,11 @@ final class DictationCoordinator {
                     guard case .completed(let rawText) = outcome else {
                         throw VoiceNoteRetryError.timeout
                     }
-                    text = postProcessTranscript(rawText)
+                    transcribedText = postProcessTranscript(rawText)
                 } else {
-                    text = realtimeText
+                    transcribedText = realtimeText
                 }
+                let text = await cleanUpTranscript(transcribedText, fromKeyboard: startedFromKeyboard)
                 if let currentSession = activeSession ?? session {
                     guard let lifecycleRunnerID,
                           isCurrentVoiceNoteLifecycle(

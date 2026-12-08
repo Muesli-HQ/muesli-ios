@@ -8,7 +8,7 @@ struct CleanupModelCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
-            Text("Optional pass after transcription that removes filler words, follows spoken corrections, formats lists, and fixes obvious dictation errors. Turn it on in Keyboard and Voice Notes.")
+            Text("Optional pass after transcription that removes filler words, follows spoken corrections, formats lists, and fixes obvious dictation errors. Turn it on in Voice Notes settings.")
                 .font(MuesliTheme.caption())
                 .foregroundStyle(MuesliTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

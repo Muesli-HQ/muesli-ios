@@ -2,18 +2,14 @@ import CryptoKit
 import Foundation
 import Observation
 
-/// The user's choices to clean dictations and voice notes after transcription.
+/// Whether the user turned on cleanup for voice notes recorded in the app.
+/// Keyboard dictation isn't cleaned: it is transcribed while Muesli is in the
+/// background, where iOS doesn't allow the GPU work the model needs.
 enum TranscriptCleanupPreferences {
-    static let dictationKey = "muesli.cleanup.dictation.enabled"
     static let voiceNotesKey = "muesli.cleanup.voiceNotes.enabled"
 
-    enum Target {
-        case dictation
-        case voiceNote
-    }
-
-    static func isEnabled(for target: Target, in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: target == .dictation ? dictationKey : voiceNotesKey)
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: voiceNotesKey)
     }
 }
 

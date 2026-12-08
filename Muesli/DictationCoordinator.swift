@@ -3035,14 +3035,13 @@ final class DictationCoordinator {
         TranscriptPostProcessor(store: store).process(text)
     }
 
-    /// Cleans a finished dictation with the cleanup model when the user turned
-    /// it on. Any failure, rejection or timeout keeps `text` unchanged.
+    /// Cleans a finished voice note with the cleanup model when the user turned
+    /// it on. Keyboard dictation isn't cleaned. Any failure, rejection or
+    /// timeout keeps `text` unchanged.
     private func cleanUpTranscript(_ text: String, fromKeyboard: Bool) async -> String {
-        let target: TranscriptCleanupPreferences.Target = fromKeyboard ? .dictation : .voiceNote
-        guard TranscriptCleanupPreferences.isEnabled(for: target), CleanupModelStore.shared.isReady else { return text }
+        guard !fromKeyboard, TranscriptCleanupPreferences.isEnabled(), CleanupModelStore.shared.isReady else { return text }
         statusText = "Cleaning up"
-        let source = fromKeyboard ? "keyboard_handoff" : "voice_note"
-        guard let cleaned = await TranscriptCleaner.clean(text, for: target, source: source) else { return text }
+        guard let cleaned = await TranscriptCleaner.clean(text, source: "voice_note") else { return text }
         // The model can respell names, so the user's dictionary has the last word.
         guard MuesliPreferences.customDictionaryEnabled,
               let customWords = try? store.customWords(), !customWords.isEmpty else { return cleaned }
@@ -5216,7 +5215,7 @@ final class DictationCoordinator {
                         }
                     }
                     statusText = "Recording"
-                    TranscriptCleaner.prewarm(for: deliversToKeyboard ? .dictation : .voiceNote)
+                    if !deliversToKeyboard { TranscriptCleaner.prewarm() }
                     AppTelemetry.signal("dictation_started", parameters: ["source": source])
                     try store.saveStatus(.init(requestID: request.id, phase: .recording))
                     if deliversToKeyboard {

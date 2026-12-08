@@ -19,7 +19,6 @@ actor QwenCleanupEngine {
         let loadSeconds: Double
         let inputTokens: Int
         let outputTokens: Int
-        let device: String
     }
 
     private var container: ModelContainer?
@@ -38,29 +37,13 @@ actor QwenCleanupEngine {
         MLX.Memory.clearCache()
     }
 
-    /// iOS doesn't allow GPU work while the app is in the background (for
-    /// example while the keyboard records through it), so cleanup runs on the
-    /// CPU then.
-    nonisolated static func clean(_ text: String, directory: URL, onCPU: Bool) async throws -> Output {
-        // The default device is task-local, so it also covers loading in `shared`.
-        try await Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
-            try await shared.clean(text, directory: directory, device: onCPU ? "cpu" : "gpu")
-        }
-    }
-
     /// Loads the model and reads the fixed instructions, if not done yet.
-    nonisolated static func prepare(directory: URL, onCPU: Bool) async throws {
-        try await Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
-            try await shared.prepare(directory: directory)
-        }
-    }
-
-    private func prepare(directory: URL) async throws {
+    func prepare(directory: URL) async throws {
         let container = try await loadIfNeeded(directory)
         _ = try await prefixCache(container)
     }
 
-    private func clean(_ text: String, directory: URL, device: String) async throws -> Output {
+    func clean(_ text: String, directory: URL) async throws -> Output {
         let start = Date()
         let container = try await loadIfNeeded(directory)
         let prefix = try await prefixCache(container)
@@ -99,7 +82,7 @@ actor QwenCleanupEngine {
         let verdict = TranscriptCleanupPrompt.check(raw, input: text, generationCompleted: completed)
         return Output(raw: raw, text: verdict.text, didFallback: verdict.didFallback,
                       seconds: Date().timeIntervalSince(start), loadSeconds: loadSeconds,
-                      inputTokens: inputTokens, outputTokens: outputTokens, device: device)
+                      inputTokens: inputTokens, outputTokens: outputTokens)
     }
 
     private func prefixCache(_ container: ModelContainer) async throws -> PrefixCache {
@@ -184,22 +167,27 @@ enum TranscriptCleaner {
     private static var memoryWarningObserver: NSObjectProtocol?
 
     /// Returns the cleaned text, or nil when cleanup is off, the model isn't
-    /// downloaded, or cleanup failed, timed out, or was rejected. Records the
-    /// time and outcome (never the text) in diagnostics.
-    static func clean(_ text: String, for target: TranscriptCleanupPreferences.Target, source: String) async -> String? {
-        guard TranscriptCleanupPreferences.isEnabled(for: target),
+    /// downloaded, Muesli isn't in the foreground, or cleanup failed, timed
+    /// out, or was rejected. Records the time and outcome (never the text) in
+    /// diagnostics.
+    static func clean(_ text: String, source: String) async -> String? {
+        guard TranscriptCleanupPreferences.isEnabled(),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let store = CleanupModelStore.shared
         guard store.isReady else {
             KeyboardDiagnosticsLog.record("cleanup.qwen", ["source": source, "outcome": "not_downloaded"])
             return nil
         }
+        // iOS doesn't allow GPU work in the background.
+        guard UIApplication.shared.applicationState == .active else {
+            KeyboardDiagnosticsLog.record("cleanup.qwen", ["source": source, "outcome": "background"])
+            return nil
+        }
         observeMemoryWarnings()
-        let onCPU = UIApplication.shared.applicationState != .active
         let directory = store.directory
         let start = ContinuousClock.now
         let work = Task.detached(priority: .userInitiated) {
-            try await QwenCleanupEngine.clean(text, directory: directory, onCPU: onCPU)
+            try await QwenCleanupEngine.shared.clean(text, directory: directory)
         }
         let output: QwenCleanupEngine.Output
         do {
@@ -211,7 +199,6 @@ enum TranscriptCleaner {
                 "source": source,
                 "ms": String(Int(elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000)),
                 "outcome": error is CleanupTimeout ? "timeout" : "error:\(String(describing: error).prefix(60))",
-                "device": onCPU ? "cpu" : "gpu",
             ])
             return nil
         }
@@ -220,7 +207,6 @@ enum TranscriptCleaner {
             "ms": String(Int(output.seconds * 1_000)),
             "load_ms": String(Int(output.loadSeconds * 1_000)),
             "outcome": output.didFallback ? "rejected" : (output.text == text ? "unchanged" : "used"),
-            "device": output.device,
             "tokens_in": String(output.inputTokens),
             "tokens_out": String(output.outputTokens),
         ])
@@ -230,13 +216,13 @@ enum TranscriptCleaner {
     /// Loads the model and reads the fixed instructions while the user is
     /// still recording, so the real cleanup doesn't pay for either. Does
     /// nothing once they're ready.
-    static func prewarm(for target: TranscriptCleanupPreferences.Target) {
-        guard TranscriptCleanupPreferences.isEnabled(for: target), CleanupModelStore.shared.isReady else { return }
+    static func prewarm() {
+        guard TranscriptCleanupPreferences.isEnabled(), CleanupModelStore.shared.isReady,
+              UIApplication.shared.applicationState == .active else { return }
         observeMemoryWarnings()
-        let onCPU = UIApplication.shared.applicationState != .active
         let directory = CleanupModelStore.shared.directory
         Task.detached(priority: .utility) {
-            try? await QwenCleanupEngine.prepare(directory: directory, onCPU: onCPU)
+            try? await QwenCleanupEngine.shared.prepare(directory: directory)
         }
     }
 

@@ -43,7 +43,6 @@ struct SettingsView: View {
         InKeyboardDictationPreferences.liveTranscriptKey,
         store: InKeyboardDictationPreferences.sharedDefaults
     ) private var inKeyboardLiveTranscript = InKeyboardDictationPreferences.liveTranscriptByDefault
-    @AppStorage(TranscriptCleanupPreferences.dictationKey) private var cleanUpDictations = false
     @AppStorage(TranscriptCleanupPreferences.voiceNotesKey) private var cleanUpVoiceNotes = false
     private var cleanupModel: CleanupModelStore { .shared }
 
@@ -285,12 +284,6 @@ struct SettingsView: View {
                         title: "Show live transcript",
                         detail: "Show words instead of the waveform.",
                         isOn: $inKeyboardLiveTranscript
-                    )
-                    Divider().overlay(MuesliTheme.surfaceBorder)
-                    cleanupToggle(
-                        title: "Clean up dictations",
-                        detail: "Works while Muesli's mic is running. Dictation the keyboard captures on its own isn't cleaned.",
-                        isOn: $cleanUpDictations
                     )
                     Divider().overlay(MuesliTheme.surfaceBorder)
                     SettingsToggleRow(

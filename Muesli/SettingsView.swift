@@ -414,8 +414,8 @@ struct SettingsView: View {
                     .foregroundStyle(MuesliTheme.destructive)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !coordinator.canRemoveDownloadedModels, modelBeingRemoved == nil, !downloadedTranscriptionModels.isEmpty {
-                Text("Finish the current recording, transcription, or model download before removing a model.")
+            if !coordinator.canRemoveInactiveModels, modelBeingRemoved == nil, !downloadedTranscriptionModels.isEmpty {
+                Text("Finish the current recording or transcription before removing a model.")
                     .font(MuesliTheme.caption())
                     .foregroundStyle(MuesliTheme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -562,7 +562,7 @@ struct SettingsView: View {
                             modelPendingRemoval = model
                             isModelRemovalConfirmationPresented = true
                         }
-                        .disabled(!coordinator.canRemoveDownloadedModels)
+                        .disabled(!coordinator.canRemoveDownloadedModel(model))
                         .accessibilityIdentifier("model.remove.\(model.rawValue)")
                     }
                 }

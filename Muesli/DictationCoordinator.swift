@@ -237,10 +237,18 @@ final class DictationCoordinator {
     var isTranscriptionModelReady: Bool { modelPreparation.isReady && !isRemovingTranscriptionModel }
 
     var isRemovingTranscriptionModel = false
-    var canRemoveDownloadedModels: Bool {
+    /// Whether `model` can be deleted now. Downloading or loading the active
+    /// model only blocks deleting that model, not the other downloaded ones.
+    func canRemoveDownloadedModel(_ model: LocalTranscriptionModel) -> Bool {
+        guard canRemoveInactiveModels else { return false }
+        guard model == selectedTranscriptionModel else { return true }
+        return !modelPreparation.isPreparing && !isModelPrewarmInProgress
+    }
+
+    /// Nothing is recording or transcribing, so a model that isn't active
+    /// can be deleted.
+    var canRemoveInactiveModels: Bool {
         !isRemovingTranscriptionModel
-            && !modelPreparation.isPreparing
-            && !isModelPrewarmInProgress
             && !isRecording
             && !hasMeetingRecordingInProgress
             && !isMeetingTranscribing
@@ -4370,7 +4378,7 @@ final class DictationCoordinator {
     }
 
     func removeDownloadedModel(_ model: LocalTranscriptionModel) async throws {
-        guard canRemoveDownloadedModels else {
+        guard canRemoveDownloadedModel(model) else {
             throw TranscriptionModelRemovalError.modelInUse
         }
 
@@ -4386,8 +4394,10 @@ final class DictationCoordinator {
             modelPreparationTask = nil
             modelPrewarmTask?.cancel()
             modelPrewarmTask = nil
-            await engine.unloadModel(model)
         }
+        // Also frees the previous model if it's still loaded while another
+        // one downloads. Does nothing for a model that isn't loaded.
+        await engine.unloadModel(model)
 
         try await Task.detached(priority: .userInitiated) {
             try ModelBackgroundDownloadService.removeDownloadedModel(model)

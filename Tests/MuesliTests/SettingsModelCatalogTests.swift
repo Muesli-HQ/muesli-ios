@@ -74,6 +74,24 @@ final class SettingsModelCatalogTests: XCTestCase {
         XCTAssertTrue(coordinator.modelPreparation.isReady)
     }
 
+    /// Downloading the active model blocks deleting only that model.
+    @MainActor
+    func testDownloadingTheActiveModelStillAllowsDeletingOthers() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = DictationCoordinator(store: CatalogTestStore(containerURL: directory))
+        let active = coordinator.selectedTranscriptionModel
+        let other = try XCTUnwrap(LocalTranscriptionModel.allCases.first { $0 != active })
+
+        coordinator.modelPreparation = .init(phase: .downloading, status: "Downloading")
+        XCTAssertTrue(coordinator.canRemoveInactiveModels)
+        XCTAssertTrue(coordinator.canRemoveDownloadedModel(other))
+        XCTAssertFalse(coordinator.canRemoveDownloadedModel(active))
+
+        coordinator.modelPreparation = .init(phase: .ready, status: "Ready")
+        XCTAssertTrue(coordinator.canRemoveDownloadedModel(active))
+    }
+
     @MainActor
     func testPreparationCannotRestartWhileModelRemovalIsInProgress() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

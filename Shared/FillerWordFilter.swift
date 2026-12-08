@@ -4,25 +4,29 @@ import Foundation
 /// model. It only removes words that are never content, and phrases only where
 /// commas set them off, so it never changes what the speaker meant.
 enum FillerWordFilter {
-    /// uh, uhh, um, umm, uhm, erm, ah, ahh, hm, hmm, mm, mmm. Hyphenated words
-    /// like "uh-huh" and all-caps words like "UM" are left alone.
+    /// Stands in for a filler that sat between two commas, until `tidy`
+    /// decides whether one comma should stay.
+    private static let gap = "\u{1F}"
+
+    /// uh, uhh, um, umm, uhm, erm, ah, ahh, hm, hmm, mmm. Hyphenated words like
+    /// "uh-huh", all-caps words like "UM", and "mm" (millimetres) are left alone.
     private static let word = try! NSRegularExpression(
-        pattern: #"(,[ \t]*)?(?<![\p{L}\p{N}'’\-])(u+h+|u+h*m+|erm|a+h+|h+m+|m{2,})(?![\p{L}\p{N}'’\-])([ \t]*,)?"#,
+        pattern: #"([,\x{1F}][ \t]*)?(?<![\p{L}\p{N}'’\-])(u+h+|u+h*m+|erm|a+h+|h+m+|m{3,})(?![\p{L}\p{N}'’\-])([ \t]*,)?"#,
         options: [.caseInsensitive]
     )
 
     /// "you know,", "I mean,", "like," at the start of a sentence or between
     /// commas. "I like it" and "do you know where" are left alone.
     private static let phrase = try! NSRegularExpression(
-        pattern: #"(,[ \t]*)?(?<![\p{L}\p{N}'’\-])(you know|i mean|like),[ \t]*"#,
+        pattern: #"([,\x{1F}][ \t]*)?(?<![\p{L}\p{N}'’\-])(you know|i mean|like),[ \t]*"#,
         options: [.caseInsensitive]
     )
 
     static func apply(_ text: String) -> String {
         guard !text.isEmpty else { return text }
         var result = text
-        // "Um, uh, so" needs more than one pass.
-        for _ in 0..<3 {
+        // "Um, uh, so" and repeated phrases need more than one pass.
+        for _ in 0..<8 {
             let previous = result
             result = removeWords(in: result)
             result = removePhrases(in: result)
@@ -36,7 +40,8 @@ enum FillerWordFilter {
             let token = ns.substring(with: match.range(at: 2))
             // An all-caps "UM" or "HMM" is more likely a name or acronym.
             if token.count > 1, token == token.uppercased() { return nil }
-            return " "
+            let betweenCommas = match.range(at: 1).location != NSNotFound && match.range(at: 3).location != NSNotFound
+            return betweenCommas ? gap + " " : " "
         }
     }
 
@@ -44,7 +49,7 @@ enum FillerWordFilter {
         replace(phrase, in: text) { match, ns in
             let afterComma = match.range(at: 1).location != NSNotFound
             guard afterComma || isSentenceStart(ns, at: match.range.location) else { return nil }
-            return " "
+            return afterComma ? gap + " " : " "
         }
     }
 
@@ -92,8 +97,26 @@ enum FillerWordFilter {
         }
     }
 
+    /// A filler removed from between two commas leaves one comma when it
+    /// separated list items ("Alice, um, Bob, and Carol"), and none when it was
+    /// an aside ("we should, uh, meet").
+    private static func closeGaps(_ text: String) -> String {
+        guard text.contains(gap) else { return text }
+        var output = ""
+        var rest = Substring(text)
+        while let index = rest.firstIndex(of: Character(gap)) {
+            output += rest[..<index]
+            let after = rest[rest.index(after: index)...]
+            let sentence = after.prefix { !".!?\n".contains($0) }
+            let isList = sentence.range(of: #",[ \t]+(and|or)[ \t]"#, options: [.regularExpression, .caseInsensitive]) != nil
+            output += isList ? "," : ""
+            rest = after
+        }
+        return output + rest
+    }
+
     private static func tidy(_ text: String) -> String {
-        var result = text
+        var result = closeGaps(text)
         let rules: [(String, String)] = [
             (#"[ \t]{2,}"#, " "),
             (#"[ \t]+([,.;:!?])"#, "$1"),

@@ -101,6 +101,19 @@ final class DictationModelsTests: XCTestCase {
         XCTAssertEqual(FillerWordFilter.apply("The drummer said ahoy to Umar."), "The drummer said ahoy to Umar.")
     }
 
+    func testFillerWordFilterKeepsMeasurementsAndListCommas() {
+        XCTAssertEqual(FillerWordFilter.apply("Cut it to 5 mm."), "Cut it to 5 mm.")
+        XCTAssertEqual(FillerWordFilter.apply("Mmm, that works."), "That works.")
+        XCTAssertEqual(FillerWordFilter.apply("Invite Alice, um, Bob, and Carol."), "Invite Alice, Bob, and Carol.")
+        XCTAssertEqual(FillerWordFilter.apply("We should, uh, meet tomorrow, then rest."), "We should meet tomorrow, then rest.")
+    }
+
+    func testFillerWordFilterRemovesRepeatedAndAdjacentPhrases() {
+        XCTAssertEqual(FillerWordFilter.apply("You know, you know, you know, you know, go."), "Go.")
+        XCTAssertEqual(FillerWordFilter.apply("It was, um, like, huge."), "It was huge.")
+        XCTAssertEqual(FillerWordFilter.apply("It was, you know, I mean, fine."), "It was fine.")
+    }
+
     func testFillerWordFilterKeepsLineBreaks() {
         XCTAssertEqual(FillerWordFilter.apply("First line\num, second line"), "First line\nSecond line")
     }

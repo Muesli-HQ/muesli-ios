@@ -3,6 +3,7 @@ import CoreML
 import Foundation
 @preconcurrency import FluidAudio
 import MLX
+import os
 import UIKit
 
 // FluidAudio's offline diarizer internally guards its mutable CoreML state but
@@ -133,7 +134,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             _ = try await loadedUnifiedManager(progress: progress)
         } else if selectedModel.cohereVariant != nil {
             guard #available(iOS 18, *) else { throw CocoaError(.featureUnsupported) }
-            _ = try await loadedCohereEngine(onCPU: await Self.shouldUseCPUForMLX(), progress: progress)
+            let model = selectedModel
+            let generation = modelGeneration
+            _ = try await loadedCohereEngine(for: model, generation: generation, progress: progress)
         } else if selectedModel.family == .whisper {
             _ = try await loadedWhisperRuntime(progress: progress)
         } else if selectedModel.supportsRealtimeStreaming {
@@ -432,17 +435,19 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
 
     @available(iOS 18, *)
     private func loadedCohereEngine(
-        onCPU: Bool,
+        for model: LocalTranscriptionModel,
+        generation: UUID,
         progress: (@Sendable (Double, String?) -> Void)?
     ) async throws -> CohereV2MLXEngine {
-        let generation = modelGeneration
         while isLoadingCohere {
             try await Task.sleep(for: .milliseconds(150))
-            guard generation == modelGeneration else { throw CancellationError() }
+            guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
         }
         try Task.checkCancellation()
-        let model = selectedModel
-        guard let variant = model.cohereVariant, generation == modelGeneration else { throw CancellationError() }
+        guard let variant = model.cohereVariant,
+              generation == modelGeneration,
+              selectedModel == model
+        else { throw CancellationError() }
         if let existing = cohereEngine as? CohereV2MLXEngine, loadedCohereModel == model {
             return existing
         }
@@ -450,11 +455,13 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         defer { if generation == modelGeneration { isLoadingCohere = false } }
         let directory = try localModelDirectory(for: model)
         progress?(0.9, "Loading downloaded model...")
-        let engine = try Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
+        // Load safetensors on CPU into Apple Silicon unified memory so loading
+        // never submits Metal GPU commands if the app transitions to background.
+        let engine = try Stream.withNewDefaultStream(device: .cpu) {
             try CohereV2MLXEngine(variant: variant, directory: directory)
         }
         try Task.checkCancellation()
-        guard generation == modelGeneration else { throw CancellationError() }
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
         cohereEngine = engine
         loadedCohereModel = model
         progress?(1, "\(model.shortName) ready")
@@ -466,34 +473,37 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         audioURL: URL,
         progress: (@Sendable (TranscriptionProgressUpdate) -> Void)?
     ) async throws -> DetailedTranscriptionResult {
-        let onCPU = await Self.shouldUseCPUForMLX()
+        let model = selectedModel
+        let generation = modelGeneration
+        guard model.cohereVariant != nil else { throw CancellationError() }
+        await MLXGPUExecutionPolicy.shared.refreshAndObserve()
+        try Task.checkCancellation()
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
         let samples = try AudioConverter().resampleAudioFile(audioURL)
-        let engine = try await loadedCohereEngine(onCPU: onCPU) { fraction, message in
+        let engine = try await loadedCohereEngine(for: model, generation: generation) { fraction, message in
             progress?(.init(fractionCompleted: fraction, message: message))
         }
         try Task.checkCancellation()
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
         progress?(.init(fractionCompleted: 0, message: "Transcribing"))
         let mode: CohereTranscribeMode = MuesliPreferences.fillerWordRemovalEnabled ? .clean : .verbatim
-        let text = try Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
-            try engine.transcribe(samples: samples, language: .defaultLanguage, mode: mode) { fraction in
-                progress?(.init(fractionCompleted: fraction, message: "Transcribing"))
-            }
+        let output = try engine.transcribe(
+            samples: samples,
+            language: .defaultLanguage,
+            mode: mode,
+            wordTiming: true,
+            shouldUseGPU: { MLXGPUExecutionPolicy.shared.allowsGPU }
+        ) { fraction in
+            progress?(.init(fractionCompleted: fraction, message: "Transcribing"))
         }
         try Task.checkCancellation()
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
         progress?(.init(fractionCompleted: 1, message: "Transcription complete"))
         return DetailedTranscriptionResult(
-            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            text: output.text.trimmingCharacters(in: .whitespacesAndNewlines),
             duration: Double(samples.count) / 16_000,
-            tokens: []
+            tokens: output.tokens
         )
-    }
-
-    @MainActor private static func shouldUseCPUForMLX() -> Bool {
-        #if targetEnvironment(simulator)
-        return true
-        #else
-        return UIApplication.shared.applicationState != .active
-        #endif
     }
 
     // Redux avoids its unsupported 2-bit ANE path, as on macOS. Phonon uses
@@ -805,4 +815,59 @@ struct SpeakerDiarizationSegment: Codable, Sendable, Equatable {
     let startTime: TimeInterval
     let endTime: TimeInterval
     let qualityScore: Float
+}
+
+/// Tracks whether Metal GPU submission is permitted by iOS app lifecycle state.
+/// Revokes permission immediately on `willResignActive` / `didEnterBackground`
+/// so in-flight MLX inference stops submitting GPU commands and falls back to CPU.
+final class MLXGPUExecutionPolicy: @unchecked Sendable {
+    static let shared = MLXGPUExecutionPolicy()
+
+    private let state = OSAllocatedUnfairLock<Bool>(initialState: false)
+    @MainActor private var isObserving = false
+
+    private init() {}
+
+    var allowsGPU: Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        return state.withLock { $0 }
+        #endif
+    }
+
+    @MainActor
+    func refreshAndObserve() {
+        #if targetEnvironment(simulator)
+        state.withLock { $0 = false }
+        #else
+        if !isObserving {
+            isObserving = true
+            let center = NotificationCenter.default
+            center.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.state.withLock { $0 = false }
+            }
+            center.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.state.withLock { $0 = false }
+            }
+            center.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.state.withLock { $0 = true }
+            }
+        }
+        let isActive = UIApplication.shared.applicationState == .active
+        state.withLock { $0 = isActive }
+        #endif
+    }
 }

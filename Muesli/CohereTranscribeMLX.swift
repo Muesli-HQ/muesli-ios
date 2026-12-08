@@ -5,101 +5,355 @@ import MLXNN
 
 // MARK: - Testable Utilities
 
+struct CohereTranscriptionOutput: Sendable, Equatable {
+    let text: String
+    let tokens: [TimedTranscriptToken]
+}
+
+struct CohereGPUInterruptedError: Error {}
+
 enum CohereTranscribeUtils {
+    private static func isUnspacedScriptScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x3040...0x30FF, // Hiragana & Katakana
+             0x3400...0x4DBF, // CJK Unified Ideographs Extension A
+             0x4E00...0x9FFF, // CJK Unified Ideographs
+             0xF900...0xFAFF, // CJK Compatibility Ideographs
+             0x20000...0x2A6DF, // CJK Unified Ideographs Extension B
+             0x0E00...0x0E7F, // Thai
+             0x0E80...0x0EFF, // Lao
+             0x1000...0x109F, // Myanmar
+             0x1780...0x17FF: // Khmer
+            true
+        default:
+            false
+        }
+    }
+
+    private static func containsUnspacedScript(_ text: String) -> Bool {
+        text.unicodeScalars.contains(where: isUnspacedScriptScalar)
+    }
+
+    private static func isUnspacedBoundary(_ lhs: String, _ rhs: String) -> Bool {
+        guard let leftChar = lhs.last(where: { !$0.isWhitespace }),
+              let rightChar = rhs.first(where: { !$0.isWhitespace }) else {
+            return false
+        }
+        return containsUnspacedScript(String(leftChar)) || containsUnspacedScript(String(rightChar))
+    }
+
+    private static func appendTranscriptPiece(_ lhs: String, _ rhs: String) -> String {
+        guard !rhs.isEmpty else { return lhs }
+        guard !lhs.isEmpty else { return rhs }
+        return isUnspacedBoundary(lhs, rhs) ? (lhs + rhs) : (lhs + " " + rhs)
+    }
+
+    /// Character-level trailing-seam deduplication for unspaced scripts (e.g. Japanese, Chinese, Thai).
+    private static func mergeUnspacedOverlap(merged: String, next: String) -> String? {
+        struct NormChar {
+            let index: String.Index
+            let norm: Character
+            let isDigit: Bool
+            let isASCIILetter: Bool
+        }
+
+        func extractNormChars(from text: String, maxCount: Int, fromEnd: Bool) -> [NormChar] {
+            var collected: [NormChar] = []
+            if fromEnd {
+                var idx = text.endIndex
+                while idx > text.startIndex && collected.count < maxCount {
+                    idx = text.index(before: idx)
+                    let ch = text[idx]
+                    if ch.isLetter || ch.isNumber {
+                        let lowered = Character(ch.lowercased())
+                        let isASCII = ch.unicodeScalars.allSatisfy(\.isASCII)
+                        collected.append(NormChar(
+                            index: idx,
+                            norm: lowered,
+                            isDigit: isASCII && ch.isNumber,
+                            isASCIILetter: isASCII && ch.isLetter
+                        ))
+                    }
+                }
+                collected.reverse()
+            } else {
+                var idx = text.startIndex
+                while idx < text.endIndex && collected.count < maxCount {
+                    let ch = text[idx]
+                    if ch.isLetter || ch.isNumber {
+                        let lowered = Character(ch.lowercased())
+                        let isASCII = ch.unicodeScalars.allSatisfy(\.isASCII)
+                        collected.append(NormChar(
+                            index: idx,
+                            norm: lowered,
+                            isDigit: isASCII && ch.isNumber,
+                            isASCIILetter: isASCII && ch.isLetter
+                        ))
+                    }
+                    idx = text.index(after: idx)
+                }
+            }
+            return collected
+        }
+
+        let tail = extractNormChars(from: merged, maxCount: 80, fromEnd: true)
+        let head = extractNormChars(from: next, maxCount: 80, fromEnd: false)
+        let minOverlap = 4
+        guard tail.count >= minOverlap, head.count >= minOverlap else { return nil }
+
+        let maxLen = min(tail.count, head.count)
+        for len in stride(from: maxLen, through: minOverlap, by: -1) {
+            let tailStart = tail.count - len
+            // Never split a multi-digit number or ASCII word at the tail seam.
+            if tailStart > 0 {
+                if tail[tailStart].isDigit && tail[tailStart - 1].isDigit { continue }
+                if tail[tailStart].isASCIILetter && tail[tailStart - 1].isASCIILetter { continue }
+            }
+            for headStart in 0...(head.count - len) {
+                if headStart > 0 {
+                    if head[headStart].isDigit && head[headStart - 1].isDigit { continue }
+                    if head[headStart].isASCIILetter && head[headStart - 1].isASCIILetter { continue }
+                }
+                let headEnd = headStart + len
+                if headEnd < head.count {
+                    if head[headEnd - 1].isDigit && head[headEnd].isDigit { continue }
+                    if head[headEnd - 1].isASCIILetter && head[headEnd].isASCIILetter { continue }
+                }
+                var matches = true
+                for k in 0..<len where tail[tailStart + k].norm != head[headStart + k].norm {
+                    matches = false
+                    break
+                }
+                if matches {
+                    let preAnchor = String(next[..<head[headStart].index])
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    var afterMatch = next.index(after: head[headEnd - 1].index)
+                    let mergedEndsWithPunctuation = merged.last(where: { !$0.isWhitespace })
+                        .map { !$0.isLetter && !$0.isNumber } ?? false
+                    if mergedEndsWithPunctuation {
+                        while afterMatch < next.endIndex {
+                            let ch = next[afterMatch]
+                            if ch.isLetter || ch.isNumber { break }
+                            afterMatch = next.index(after: afterMatch)
+                        }
+                    }
+                    let postOverlap = String(next[afterMatch...])
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    var result = merged
+                    result = appendTranscriptPiece(result, preAnchor)
+                    result = appendTranscriptPiece(result, postOverlap)
+                    return result
+                }
+            }
+        }
+        return nil
+    }
+
     /// Merge transcripts from overlapping audio chunks by deduplicating shared content.
-    /// Builds a trigram index from the tail of chunk N, then scans the head of chunk N+1
-    /// to locate where the overlap ends while preserving unique words before the anchor.
+    /// Evaluates candidate matches against the trailing boundary of chunk N so only true
+    /// seam overlaps are deduplicated while preserving distinct numbers and non-overlap text.
+    /// Falls back to script-aware character matching for unspaced scripts (e.g. CJK).
     static func mergeOverlappingTranscripts(_ transcripts: [String]) -> String {
         guard transcripts.count > 1 else {
             return transcripts.first ?? ""
         }
 
+        let normalize: (String) -> String = { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
+
         var merged = transcripts[0]
         for i in 1..<transcripts.count {
-            let prevWords = merged.split(separator: " ").map(String.init)
-            let nextWords = transcripts[i].split(separator: " ").map(String.init)
-            guard !prevWords.isEmpty, !nextWords.isEmpty else {
-                if !transcripts[i].isEmpty {
-                    merged += " " + transcripts[i]
-                }
+            let nextChunk = transcripts[i]
+            guard !nextChunk.isEmpty else { continue }
+            guard !merged.isEmpty else {
+                merged = nextChunk
                 continue
             }
 
-            let normalize: (String) -> String = { $0.lowercased().filter(\.isLetter) }
+            let prevWords = merged.split(whereSeparator: \.isWhitespace).map(String.init)
+            let nextWords = nextChunk.split(whereSeparator: \.isWhitespace).map(String.init)
 
-            let tailSize = min(prevWords.count, 40)
-            let tail = prevWords.suffix(tailSize).map { normalize($0) }
-            var trigramIndex: [String: Int] = [:]
-            if tail.count >= 3 {
-                for j in 0...(tail.count - 3) {
-                    let key = "\(tail[j])|\(tail[j + 1])|\(tail[j + 2])"
-                    trigramIndex[key] = j
-                }
+            let prevTokens: [(index: Int, norm: String)] = prevWords.enumerated().compactMap { idx, word in
+                let norm = normalize(word)
+                return norm.isEmpty ? nil : (idx, norm)
+            }
+            let nextTokens: [(index: Int, norm: String)] = nextWords.enumerated().compactMap { idx, word in
+                let norm = normalize(word)
+                return norm.isEmpty ? nil : (idx, norm)
             }
 
-            let headSize = min(nextWords.count, 40)
-            let head = nextWords.prefix(headSize).map { normalize($0) }
-            var bestAnchorStart = -1
-            var bestRunEnd = 0
+            let tail = Array(prevTokens.suffix(40))
+            let head = Array(nextTokens.prefix(40))
 
-            if head.count >= 3 {
-                for j in 0...(head.count - 3) {
-                    let key = "\(head[j])|\(head[j + 1])|\(head[j + 2])"
-                    if let tailPos = trigramIndex[key] {
-                        var run = 3
-                        var ti = tailPos + 3
-                        var hi = j + 3
-                        while ti < tail.count && hi < head.count && tail[ti] == head[hi] {
-                            run += 1
-                            ti += 1
-                            hi += 1
+            var bestHeadStart = -1
+            var bestHeadEnd = 0
+
+            if tail.count >= 3 && head.count >= 3 {
+                let maxLen = min(tail.count, head.count)
+                for len in stride(from: maxLen, through: 3, by: -1) {
+                    let tailStart = tail.count - len
+                    var foundHeadStart: Int?
+                    for headStart in 0...(head.count - len) {
+                        var matches = true
+                        for k in 0..<len where tail[tailStart + k].norm != head[headStart + k].norm {
+                            matches = false
+                            break
                         }
-                        if bestAnchorStart < 0 {
-                            bestAnchorStart = j
-                            bestRunEnd = j + run
+                        if matches {
+                            foundHeadStart = headStart
+                            break
                         }
+                    }
+                    if let foundHeadStart {
+                        bestHeadStart = foundHeadStart
+                        bestHeadEnd = foundHeadStart + len
+                        break
                     }
                 }
             }
 
-            if bestAnchorStart >= 0 {
-                let preAnchor = nextWords.prefix(bestAnchorStart).joined(separator: " ")
-                let postOverlap = nextWords.dropFirst(bestRunEnd).joined(separator: " ")
+            if bestHeadStart >= 0 {
+                let dropStartWordIndex = head[bestHeadStart].index
+                let dropEndWordIndex = head[bestHeadEnd - 1].index + 1
+                let preAnchor = nextWords[..<dropStartWordIndex].joined(separator: " ")
+                let postOverlap = nextWords[dropEndWordIndex...].joined(separator: " ")
                 let newContent = [preAnchor, postOverlap].filter { !$0.isEmpty }.joined(separator: " ")
                 if !newContent.isEmpty {
-                    merged += " " + newContent
+                    merged = appendTranscriptPiece(merged, newContent)
                 }
+            } else if (containsUnspacedScript(String(merged.suffix(80))) || containsUnspacedScript(String(nextChunk.prefix(80)))),
+                      let unspacedMerged = mergeUnspacedOverlap(merged: merged, next: nextChunk) {
+                merged = unspacedMerged
             } else {
-                merged += " " + transcripts[i]
+                merged = appendTranscriptPiece(merged, nextChunk)
             }
         }
 
         return merged
     }
 
-    static func cleanTranscript(_ text: String) -> String {
-        trimRepeatedSuffix(text).trimmingCharacters(in: .whitespacesAndNewlines)
+    static func cleanTranscript(_ text: String, mode: CohereTranscribeMode = .clean) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard mode == .clean else { return trimmed }
+        return trimRepeatedSuffix(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Trim consecutive repeated sentence loops at the end of a transcript without
+    /// deleting unique speech that follows an earlier repeated sentence.
     static func trimRepeatedSuffix(_ text: String) -> String {
         let sentences = text.components(separatedBy: ". ")
         guard sentences.count >= 4 else { return text }
 
-        for i in 1..<sentences.count {
-            let current = sentences[i].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !current.isEmpty else { continue }
-            for j in 0..<i {
-                let earlier = sentences[j].trimmingCharacters(in: .whitespacesAndNewlines)
-                if current == earlier && i - j <= 3 {
-                    let kept = sentences[0..<i].joined(separator: ". ")
-                    if !kept.hasSuffix(".") && !kept.hasSuffix("!") && !kept.hasSuffix("?") {
-                        return kept + "."
-                    }
-                    return kept
+        let normalized = sentences.map { sentence -> String in
+            var s = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasSuffix(".") {
+                s.removeLast()
+            }
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let n = normalized.count
+        for period in 1...3 {
+            let minCopies = period == 1 ? 3 : 2
+            guard n >= period * minCopies else { continue }
+            let block = Array(normalized[(n - period)..<n])
+            guard block.allSatisfy({ !$0.isEmpty }) else { continue }
+
+            var copies = 1
+            var start = n - period
+            while start >= period {
+                if Array(normalized[(start - period)..<start]) == block {
+                    copies += 1
+                    start -= period
+                } else {
+                    break
                 }
+            }
+            if copies >= minCopies {
+                let keepCount = start + period
+                let kept = sentences[0..<keepCount].joined(separator: ". ")
+                if !kept.hasSuffix(".") && !kept.hasSuffix("!") && !kept.hasSuffix("?") {
+                    return kept + "."
+                }
+                return kept
             }
         }
         return text
+    }
+
+    /// Decode CTC alignment frame IDs into word-level `TimedTranscriptToken` entries
+    /// formatted with a leading space so `MeetingTranscriptFormatter` preserves word boundaries.
+    static func decodeCTCWordTimings(
+        frames: [Int32],
+        blankId: Int32,
+        frameSeconds: Double,
+        chunkOffsetSeconds: Double,
+        pieceForId: (Int) -> String?
+    ) -> [TimedTranscriptToken] {
+        var words: [TimedTranscriptToken] = []
+        var curText = ""
+        var curStartFrame = -1
+        var curEndFrame = -1
+        var prevId: Int32 = -1
+
+        func flushWord() {
+            let decoded = decodeByteFallback(curText)
+                .replacingOccurrences(of: "\u{2581}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !decoded.isEmpty && curStartFrame >= 0 {
+                let start = chunkOffsetSeconds + Double(curStartFrame) * frameSeconds
+                let end = chunkOffsetSeconds + Double(curEndFrame + 1) * frameSeconds
+                words.append(TimedTranscriptToken(
+                    token: " " + decoded,
+                    startTime: start,
+                    endTime: max(end, start + frameSeconds),
+                    confidence: 1.0
+                ))
+            }
+            curText = ""
+            curStartFrame = -1
+            curEndFrame = -1
+        }
+
+        for (frameIdx, id) in frames.enumerated() {
+            if id == blankId {
+                prevId = id
+                continue
+            }
+            if id == prevId {
+                if curStartFrame >= 0 { curEndFrame = frameIdx }
+                continue
+            }
+            prevId = id
+            guard let piece = pieceForId(Int(id)), !piece.isEmpty else { continue }
+            if piece.hasPrefix("\u{2581}") {
+                flushWord()
+                curText = piece
+                curStartFrame = frameIdx
+                curEndFrame = frameIdx
+            } else {
+                if curStartFrame < 0 { curStartFrame = frameIdx }
+                curText += piece
+                curEndFrame = frameIdx
+            }
+        }
+        flushWord()
+        return words
+    }
+
+    /// Execute a transcription chunk on GPU when permitted, falling back to CPU immediately
+    /// if GPU execution is revoked mid-chunk (for example when the app resigns active).
+    static func executeWithGPUFallback<T>(
+        shouldUseGPU: () -> Bool,
+        run: (_ useGPU: Bool) throws -> T
+    ) throws -> T {
+        if shouldUseGPU() {
+            do {
+                return try run(true)
+            } catch is CohereGPUInterruptedError {
+                return try run(false)
+            }
+        }
+        return try run(false)
     }
 
     /// Decode SentencePiece `<0xXX>` byte-fallback runs into UTF-8 text.
@@ -241,6 +495,7 @@ private enum CohereTranscribeConfig {
     static let melFilterFile = "cohere_mel_filterbank.bin"
     static let melWindowFile = "cohere_mel_window.bin"
     static let tokenizerFile = "tokenizer.json"
+    static let alignmentTokenizerFile = "alignment_tokenizer.json"
 
     static let promptPrefixTokenId: Int32 = 13764
     static let startOfContextTokenId: Int32 = 7
@@ -255,6 +510,7 @@ private enum CohereTranscribeConfig {
     static let winLength = 400
     static let maxAudioSamples = 35 * 16_000
     static let chunkOverlapSamples = 5 * 16_000
+    static let encoderFrameSeconds = 0.08 // 8x subsampling * 10ms hop
     static let mlxCacheLimitBytes = 128 * 1024 * 1024
 }
 
@@ -506,6 +762,10 @@ private struct CohereV2Meta: Decodable {
         let pad_token_id: Int
         let decoder_start_token_id: Int
     }
+    struct Alignment: Decodable {
+        let word_timestamp_layer: Int
+        let vocab_size: Int
+    }
     struct Quant: Decodable {
         let bits: Int
         let group_size: Int
@@ -513,6 +773,7 @@ private struct CohereV2Meta: Decodable {
     }
     let encoder: Encoder
     let decoder: Decoder
+    let alignment: Alignment?
     let quantization: Quant?
 }
 
@@ -527,6 +788,7 @@ final class CohereV2MLXEngine: @unchecked Sendable {
     private let qGroup: Int
     private let mel: CohereMelSpectrogram
     private let tokenizer: CohereV2Tokenizer
+    private let alignmentTokenizer: CohereV2Tokenizer?
     private typealias KV = (MLXArray, MLXArray)
 
     init(variant: CohereTranscribeVariant, directory: URL) throws {
@@ -538,6 +800,10 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         self.qGroup = meta.quantization?.group_size ?? 64
         self.mel = try CohereMelSpectrogram(directory: directory)
         self.tokenizer = try CohereV2Tokenizer(url: directory.appendingPathComponent(CohereTranscribeConfig.tokenizerFile))
+        let alignTokURL = directory.appendingPathComponent(CohereTranscribeConfig.alignmentTokenizerFile)
+        self.alignmentTokenizer = FileManager.default.fileExists(atPath: alignTokURL.path)
+            ? try? CohereV2Tokenizer(url: alignTokURL)
+            : nil
         self.w = try loadArrays(url: directory.appendingPathComponent("model.safetensors"))
         eval(Array(w.values))
     }
@@ -565,13 +831,28 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         MLXFast.rmsNorm(x, weight: w[prefix + ".weight"]!, eps: eps)
     }
 
-    private func encode(_ melData: [Float], frames: Int) throws -> MLXArray {
+    private func checkGPUAllowed(_ usingGPU: Bool, shouldUseGPU: () -> Bool) throws {
+        guard usingGPU, !shouldUseGPU() else { return }
+        Stream.gpu.synchronize()
+        MLX.Memory.clearCache()
+        throw CohereGPUInterruptedError()
+    }
+
+    private func encode(
+        _ melData: [Float],
+        frames: Int,
+        captureCTC: Bool,
+        usingGPU: Bool,
+        shouldUseGPU: () -> Bool
+    ) throws -> (projected: MLXArray, ctcFrames: [Int32]?) {
         let ec = meta.encoder
         let eps = ec.rms_norm_eps
         let heads = ec.num_attention_heads
         let headDim = ec.hidden_size / heads
         let scale = Float(1.0 / sqrt(Double(headDim)))
+        let tsLayer = captureCTC ? meta.alignment?.word_timestamp_layer : nil
 
+        try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
         var x = MLXArray(melData, [1, frames, ec.num_mel_bins, 1]).asType(.float16)
         x = silu(conv2d(x, w["enc.sub.conv.0.weight"]!, stride: [2, 2], padding: [1, 1]) + w["enc.sub.conv.0.bias"]!)
         x = conv2d(x, w["enc.sub.conv.2.weight"]!, stride: [2, 2], padding: [1, 1], groups: ec.subsampling_conv_channels) + w["enc.sub.conv.2.bias"]!
@@ -583,8 +864,11 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         x = x.transposed(0, 1, 3, 2).reshaped(1, tOut, -1)
         x = linear(x, "enc.sub.out", hasBias: true)
 
+        var ctcFrames: [Int32]?
+        let evalStride = usingGPU ? 2 : 8
         for i in 0..<ec.num_hidden_layers {
             try Task.checkCancellation()
+            try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
             let p = "enc.layers.\(i)"
 
             let n1 = rmsNorm(x, p + ".norm_ff1", eps: eps)
@@ -622,16 +906,43 @@ final class CohereV2MLXEngine: @unchecked Sendable {
             )
             x = x + Float(0.5) * ff2
 
-            if (i + 1) % 8 == 0 { eval(x) }
+            if let tsLayer, i == tsLayer, w["align.ctc.weight"] != nil {
+                try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
+                let logits = linear(x, "align.ctc", hasBias: true).squeezed(axis: 0)
+                let ids = argMax(logits, axis: -1).asType(.int32)
+                eval(ids)
+                ctcFrames = ids.asArray(Int32.self)
+            }
+            if (i + 1) % evalStride == 0 {
+                try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
+                eval(x)
+            }
         }
 
+        try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
         x = rmsNorm(x, "enc.final_norm", eps: eps)
         let projected = linear(x, "enc.bridge")
         eval(projected)
-        return projected
+        return (projected, ctcFrames)
     }
 
-    private func precomputeCrossKV(_ encOut: MLXArray) -> [KV] {
+    private func decodeWordTimings(from ctcFrames: [Int32], chunkOffsetSeconds: Double) -> [TimedTranscriptToken] {
+        guard let alignCfg = meta.alignment, let alignTok = alignmentTokenizer else { return [] }
+        return CohereTranscribeUtils.decodeCTCWordTimings(
+            frames: ctcFrames,
+            blankId: Int32(alignCfg.vocab_size - 1),
+            frameSeconds: CohereTranscribeConfig.encoderFrameSeconds,
+            chunkOffsetSeconds: chunkOffsetSeconds,
+            pieceForId: { alignTok.piece(for: $0) }
+        )
+    }
+
+    private func precomputeCrossKV(
+        _ encOut: MLXArray,
+        usingGPU: Bool,
+        shouldUseGPU: () -> Bool
+    ) throws -> [KV] {
+        try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
         let dc = meta.decoder
         let heads = dc.num_attention_heads
         let headDim = dc.head_dim
@@ -645,6 +956,7 @@ final class CohereV2MLXEngine: @unchecked Sendable {
             let v = linear(encOut, p + ".v_proj").reshaped(1, srcLen, heads, headDim).transposed(0, 2, 1, 3)
             cross.append((k, v))
         }
+        try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
         eval(cross.flatMap { [$0.0, $0.1] })
         return cross
     }
@@ -715,22 +1027,26 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         samples: [Float],
         language: CohereTranscribeLanguage = .defaultLanguage,
         mode: CohereTranscribeMode = .clean,
+        wordTiming: Bool = true,
+        shouldUseGPU: @Sendable () -> Bool = { false },
         onChunkProgress: ((Double) -> Void)? = nil
-    ) throws -> String {
+    ) throws -> CohereTranscriptionOutput {
         defer { MLX.Memory.clearCache() }
-        guard !samples.isEmpty else { return "" }
+        guard !samples.isEmpty else {
+            return CohereTranscriptionOutput(text: "", tokens: [])
+        }
 
         let maxSamples = CohereTranscribeConfig.maxAudioSamples
         let overlap = CohereTranscribeConfig.chunkOverlapSamples
         let stride = maxSamples - overlap
-        var chunks: [(slice: ArraySlice<Float>, endSample: Int)] = []
+        var chunks: [(slice: ArraySlice<Float>, startSample: Int, endSample: Int)] = []
         if samples.count <= maxSamples {
-            chunks.append((samples[...], samples.count))
+            chunks.append((samples[...], 0, samples.count))
         } else {
             var pos = 0
             while pos < samples.count {
                 let end = min(pos + maxSamples, samples.count)
-                chunks.append((samples[pos..<end], end))
+                chunks.append((samples[pos..<end], pos, end))
                 if end == samples.count { break }
                 pos += stride
             }
@@ -740,36 +1056,71 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         let eos = Int32(meta.decoder.eos_token_id)
 
         var chunkTexts: [String] = []
-        for chunk in chunks {
+        var allTokens: [TimedTranscriptToken] = []
+        for (chunkIdx, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
             if !Self.isSilentChunk(chunk.slice) {
                 let (melData, frames) = mel.compute(audio: Array(chunk.slice))
                 if frames > 0 {
-                    let encOut = try encode(melData, frames: frames)
-                    let cross = precomputeCrossKV(encOut)
+                    let chunkResult: (text: String, ctcFrames: [Int32]?) = try CohereTranscribeUtils.executeWithGPUFallback(
+                        shouldUseGPU: shouldUseGPU
+                    ) { useGPU in
+                        try Stream.withNewDefaultStream(device: useGPU ? .gpu : .cpu) {
+                            defer { MLX.Memory.clearCache() }
+                            let (encOut, ctcFrames) = try encode(
+                                melData,
+                                frames: frames,
+                                captureCTC: wordTiming,
+                                usingGPU: useGPU,
+                                shouldUseGPU: shouldUseGPU
+                            )
+                            let cross = try precomputeCrossKV(
+                                encOut,
+                                usingGPU: useGPU,
+                                shouldUseGPU: shouldUseGPU
+                            )
 
-                    var (logits, cache) = decodeStep(prompt, offset: 0, cross: cross, cache: nil)
-                    var nextTok = argMax(logits, axis: -1).item(Int32.self)
-                    var offset = prompt.count
-                    var generated: [Int32] = []
-                    while nextTok != eos && generated.count < CohereTranscribeConfig.maxSeqLen {
-                        try Task.checkCancellation()
-                        generated.append(nextTok)
-                        let step = decodeStep([nextTok], offset: offset, cross: cross, cache: cache)
-                        logits = step.0
-                        cache = step.1
-                        offset += 1
-                        nextTok = argMax(logits, axis: -1).item(Int32.self)
+                            try checkGPUAllowed(useGPU, shouldUseGPU: shouldUseGPU)
+                            var (logits, cache) = decodeStep(prompt, offset: 0, cross: cross, cache: nil)
+                            var nextTok = argMax(logits, axis: -1).item(Int32.self)
+                            var offset = prompt.count
+                            var generated: [Int32] = []
+                            while nextTok != eos && generated.count < CohereTranscribeConfig.maxSeqLen {
+                                try Task.checkCancellation()
+                                try checkGPUAllowed(useGPU, shouldUseGPU: shouldUseGPU)
+                                generated.append(nextTok)
+                                let step = decodeStep([nextTok], offset: offset, cross: cross, cache: cache)
+                                logits = step.0
+                                cache = step.1
+                                offset += 1
+                                try checkGPUAllowed(useGPU, shouldUseGPU: shouldUseGPU)
+                                nextTok = argMax(logits, axis: -1).item(Int32.self)
+                            }
+
+                            let text = CohereTranscribeUtils.cleanTranscript(tokenizer.decode(generated), mode: mode)
+                            return (text, ctcFrames)
+                        }
                     }
 
-                    let text = CohereTranscribeUtils.cleanTranscript(tokenizer.decode(generated))
-                    if !text.isEmpty { chunkTexts.append(text) }
-                    MLX.Memory.clearCache()
+                    if !chunkResult.text.isEmpty { chunkTexts.append(chunkResult.text) }
+                    if wordTiming, let ctcFrames = chunkResult.ctcFrames {
+                        let chunkStartSec = Double(chunk.startSample) / Double(CohereTranscribeConfig.sampleRate)
+                        let chunkTokens = decodeWordTimings(from: ctcFrames, chunkOffsetSeconds: chunkStartSec)
+                        if chunkIdx == 0 || allTokens.isEmpty {
+                            allTokens.append(contentsOf: chunkTokens)
+                        } else {
+                            let cutoff = allTokens.last?.endTime ?? chunkStartSec
+                            allTokens.append(contentsOf: chunkTokens.filter { $0.startTime >= cutoff - 0.04 })
+                        }
+                    }
                 }
             }
             onChunkProgress?(Double(chunk.endSample) / Double(max(samples.count, 1)))
         }
 
-        return CohereTranscribeUtils.mergeOverlappingTranscripts(chunkTexts)
+        return CohereTranscriptionOutput(
+            text: CohereTranscribeUtils.mergeOverlappingTranscripts(chunkTexts),
+            tokens: allTokens
+        )
     }
 }

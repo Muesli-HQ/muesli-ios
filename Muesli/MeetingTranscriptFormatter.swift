@@ -6,7 +6,11 @@ enum MeetingTranscriptFormatter {
         diarizationSegments: [SpeakerDiarizationSegment],
         meetingStart: Date
     ) -> String {
-        let speechSegments = speechSegments(from: transcription)
+        let words = wordTimings(from: transcription.tokens)
+        if words.isEmpty, Set(diarizationSegments.map(\.speakerID)).count > 1 {
+            return transcription.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let speechSegments = speechSegments(from: transcription, words: words)
         guard !speechSegments.isEmpty else {
             return transcription.text
         }
@@ -33,8 +37,10 @@ enum MeetingTranscriptFormatter {
         return format(consolidate(tagged), meetingStart: meetingStart)
     }
 
-    private static func speechSegments(from transcription: DetailedTranscriptionResult) -> [TimedTextSegment] {
-        let words = wordTimings(from: transcription.tokens)
+    private static func speechSegments(
+        from transcription: DetailedTranscriptionResult,
+        words: [TimedTextSegment]
+    ) -> [TimedTextSegment] {
         guard !words.isEmpty else {
             let trimmed = transcription.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return [] }

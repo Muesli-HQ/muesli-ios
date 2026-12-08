@@ -37,12 +37,141 @@ final class CohereTranscribeTests: XCTestCase {
         XCTAssertEqual(CohereTranscribeUtils.mergeOverlappingTranscripts([]), "")
     }
 
-    func testCleanTranscriptTrimsImmediateRepeatedSentenceLoops() {
+    func testMergeOverlappingTranscriptsPreservesNumbersAndTrailingSeam() {
+        XCTAssertEqual(
+            CohereTranscribeUtils.mergeOverlappingTranscripts([
+                "We chose room 10.",
+                "We chose room 20. The meeting is at nine.",
+            ]),
+            "We chose room 10. We chose room 20. The meeting is at nine."
+        )
+        XCTAssertEqual(
+            CohereTranscribeUtils.mergeOverlappingTranscripts([
+                "Sales were 100 in January",
+                "Sales were 200 in February",
+            ]),
+            "Sales were 100 in January Sales were 200 in February"
+        )
+        XCTAssertEqual(
+            CohereTranscribeUtils.mergeOverlappingTranscripts([
+                "I think the price changed",
+                "I think the team is ready",
+            ]),
+            "I think the price changed I think the team is ready"
+        )
+        XCTAssertEqual(
+            CohereTranscribeUtils.mergeOverlappingTranscripts([
+                "I think the price changed. We should ship today.",
+                "I think the team is ready. We should ship today and celebrate.",
+            ]),
+            "I think the price changed. We should ship today. I think the team is ready. and celebrate."
+        )
+    }
+
+    func testMergeOverlappingTranscriptsDeduplicatesUnspacedScripts() {
+        XCTAssertEqual(
+            CohereTranscribeUtils.mergeOverlappingTranscripts([
+                "まず駅に行きます。切符を買います。",
+                "切符を買います。それから電車に乗ります。",
+            ]),
+            "まず駅に行きます。切符を買います。それから電車に乗ります。"
+        )
+        XCTAssertEqual(
+            CohereTranscribeUtils.mergeOverlappingTranscripts([
+                "我们选了10号房间。",
+                "我们选了20号房间。会议九点开始。",
+            ]),
+            "我们选了10号房间。我们选了20号房间。会议九点开始。"
+        )
+    }
+
+    func testCleanTranscriptTrimsRepeatedSuffixOnlyInCleanMode() {
         let looped = "First sentence. Second sentence. Third sentence. Second sentence. Third sentence."
         XCTAssertEqual(
-            CohereTranscribeUtils.cleanTranscript(looped),
+            CohereTranscribeUtils.cleanTranscript(looped, mode: .clean),
             "First sentence. Second sentence. Third sentence."
         )
+        XCTAssertEqual(
+            CohereTranscribeUtils.cleanTranscript(looped, mode: .verbatim),
+            looped
+        )
+        XCTAssertEqual(
+            CohereTranscribeUtils.cleanTranscript("Start. Loop. Loop. Loop.", mode: .clean),
+            "Start. Loop."
+        )
+        let nonSuffixRepeat = "Check the door. Call me. Check the door. Then leave."
+        XCTAssertEqual(
+            CohereTranscribeUtils.cleanTranscript(nonSuffixRepeat, mode: .clean),
+            nonSuffixRepeat
+        )
+        let uniqueEnding = "Yes. No. Yes. Please call tomorrow."
+        XCTAssertEqual(
+            CohereTranscribeUtils.cleanTranscript(uniqueEnding, mode: .clean),
+            uniqueEnding
+        )
+    }
+
+    func testDecodeCTCWordTimingsSupportsMultiSpeakerFormatting() {
+        // Vocab: 1 = "▁Hello", 2 = "▁world.", 3 = "▁Thanks", 4 = "▁everyone.", 9 = blank
+        let vocab: [Int: String] = [
+            1: "\u{2581}Hello",
+            2: "\u{2581}world.",
+            3: "\u{2581}Thanks",
+            4: "\u{2581}everyone.",
+        ]
+        let frames: [Int32] = [9, 1, 1, 9, 2, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 3, 9, 4]
+        let tokens = CohereTranscribeUtils.decodeCTCWordTimings(
+            frames: frames,
+            blankId: 9,
+            frameSeconds: 0.5,
+            chunkOffsetSeconds: 0,
+            pieceForId: { vocab[$0] }
+        )
+        XCTAssertEqual(tokens.map(\.token), [" Hello", " world.", " Thanks", " everyone."])
+
+        let formatted = MeetingTranscriptFormatter.speakerTranscript(
+            transcription: DetailedTranscriptionResult(
+                text: "Hello world. Thanks everyone.",
+                duration: 12,
+                tokens: tokens
+            ),
+            diarizationSegments: [
+                SpeakerDiarizationSegment(speakerID: "A", startTime: 0, endTime: 5, qualityScore: 1),
+                SpeakerDiarizationSegment(speakerID: "B", startTime: 8, endTime: 13, qualityScore: 1),
+            ],
+            meetingStart: Date(timeIntervalSince1970: 0)
+        )
+        XCTAssertTrue(formatted.contains("Speaker 1: Hello world."))
+        XCTAssertTrue(formatted.contains("Speaker 2: Thanks everyone."))
+
+        let unlabeled = MeetingTranscriptFormatter.speakerTranscript(
+            transcription: DetailedTranscriptionResult(
+                text: "Hello world. Thanks everyone.",
+                duration: 12,
+                tokens: []
+            ),
+            diarizationSegments: [
+                SpeakerDiarizationSegment(speakerID: "A", startTime: 0, endTime: 5, qualityScore: 1),
+                SpeakerDiarizationSegment(speakerID: "B", startTime: 8, endTime: 13, qualityScore: 1),
+            ],
+            meetingStart: Date(timeIntervalSince1970: 0)
+        )
+        XCTAssertEqual(unlabeled, "Hello world. Thanks everyone.")
+    }
+
+    func testExecuteWithGPUFallbackRetriesOnCPUWhenInterrupted() throws {
+        var attempts: [Bool] = []
+        let result: String = try CohereTranscribeUtils.executeWithGPUFallback(
+            shouldUseGPU: { true }
+        ) { useGPU in
+            attempts.append(useGPU)
+            if useGPU {
+                throw CohereGPUInterruptedError()
+            }
+            return "cpu-result"
+        }
+        XCTAssertEqual(attempts, [true, false])
+        XCTAssertEqual(result, "cpu-result")
     }
 
     func testCohereDownloadSpecsUsePinnedRevisionsAndAllRequiredAssets() throws {
@@ -57,18 +186,30 @@ final class CohereTranscribeTests: XCTestCase {
         XCTAssertTrue(standard.requiredModels.isEmpty)
         XCTAssertTrue(nano.requiredModels.isEmpty)
 
+        let expectedAssets: Set<String> = [
+            "config.json",
+            "model.safetensors",
+            "tokenizer.json",
+            "alignment_tokenizer.json",
+            "cohere_mel_filterbank.bin",
+            "cohere_mel_window.bin",
+            "LICENSE",
+        ]
+
         for spec in [standard, nano] {
-            XCTAssertEqual(spec.requiredSupportingFiles, CohereTranscribeVariant.requiredSupportingFiles)
+            XCTAssertEqual(spec.repoRoot.deletingLastPathComponent().lastPathComponent, "Cohere")
+            XCTAssertEqual(spec.requiredSupportingFiles, expectedAssets)
             XCTAssertTrue(spec.shouldDownloadFile("model.safetensors"))
             XCTAssertTrue(spec.shouldDownloadFile("cohere_mel_filterbank.bin"))
             XCTAssertTrue(spec.shouldDownloadFile("cohere_mel_window.bin"))
             XCTAssertTrue(spec.shouldDownloadFile("config.json"))
             XCTAssertTrue(spec.shouldDownloadFile("tokenizer.json"))
+            XCTAssertTrue(spec.shouldDownloadFile("alignment_tokenizer.json"))
             XCTAssertTrue(spec.shouldDownloadFile("LICENSE"))
             XCTAssertFalse(spec.shouldDownloadFile("README.md"))
             XCTAssertThrowsError(try ModelDownloadManifest.validateCoverage([], spec: spec))
 
-            let completeFiles = spec.requiredSupportingFiles.sorted().map { name in
+            let completeFiles = expectedAssets.sorted().map { name in
                 ModelDownloadFile(
                     remotePath: name,
                     localPath: name,
@@ -79,7 +220,20 @@ final class CohereTranscribeTests: XCTestCase {
                 )
             }
             XCTAssertNoThrow(try ModelDownloadManifest.validateCoverage(completeFiles, spec: spec))
+
+            let missingAlignment = completeFiles.filter { $0.localPath != "alignment_tokenizer.json" }
+            XCTAssertThrowsError(try ModelDownloadManifest.validateCoverage(missingAlignment, spec: spec))
         }
+    }
+
+    func testCohereBackupExclusionMarksDedicatedParentDirectory() throws {
+        let tempParent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cohere-backup-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempParent) }
+
+        try ModelBackgroundDownloadService.excludeDirectoryFromBackup(tempParent)
+        let values = try tempParent.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
     }
 
     func testCohereStandardMemoryGateRequiresEightGigabyteClassDevice() {

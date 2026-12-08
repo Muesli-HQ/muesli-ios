@@ -884,14 +884,11 @@ final class MLXGPUExecutionPolicy: @unchecked Sendable {
         condition.unlock()
     }
 
-    func revokeGPUAndDrain(timeout: TimeInterval = 2.0) {
+    func revokeGPUAndDrain() {
         condition.lock()
         isGPUAllowed = false
-        let deadline = Date().addingTimeInterval(timeout)
         while inFlightGPUOps > 0 {
-            if !condition.wait(until: deadline) {
-                break
-            }
+            condition.wait()
         }
         condition.unlock()
     }

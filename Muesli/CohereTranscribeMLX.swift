@@ -255,8 +255,12 @@ enum CohereTranscribeUtils {
                     let joinedUnspaced = isUnspacedBoundary(merged, newContent)
                     merged = appendTranscriptPiece(merged, newContent)
                     if timingsValid, !joinedUnspaced, let chunkTokens {
-                        mergedTokens.append(contentsOf: chunkTokens[..<dropStartWordIndex])
-                        mergedTokens.append(contentsOf: chunkTokens[dropEndWordIndex...])
+                        let surviving = Array(chunkTokens[..<dropStartWordIndex]) + Array(chunkTokens[dropEndWordIndex...])
+                        if mergedTokens.last.map({ last in surviving.first.map { $0.startTime >= last.startTime } ?? true }) ?? true {
+                            mergedTokens.append(contentsOf: surviving)
+                        } else {
+                            timingsValid = false
+                        }
                     } else {
                         timingsValid = false
                     }
@@ -268,7 +272,8 @@ enum CohereTranscribeUtils {
             } else {
                 let joinedUnspaced = isUnspacedBoundary(merged, nextChunk)
                 merged = appendTranscriptPiece(merged, nextChunk)
-                if timingsValid, !joinedUnspaced, let chunkTokens {
+                if timingsValid, !joinedUnspaced, let chunkTokens,
+                   mergedTokens.last.map({ last in chunkTokens.first.map { $0.startTime >= last.startTime } ?? true }) ?? true {
                     mergedTokens.append(contentsOf: chunkTokens)
                 } else {
                     timingsValid = false
@@ -277,7 +282,8 @@ enum CohereTranscribeUtils {
         }
 
         let finalWords = merged.split(whereSeparator: \.isWhitespace)
-        if !timingsValid || mergedTokens.count != finalWords.count {
+        let isMonotonic = zip(mergedTokens, mergedTokens.dropFirst()).allSatisfy { $0.startTime <= $1.startTime }
+        if !timingsValid || mergedTokens.count != finalWords.count || !isMonotonic {
             return CohereTranscriptionOutput(text: merged, tokens: [])
         }
         return CohereTranscriptionOutput(text: merged, tokens: mergedTokens)
@@ -1037,7 +1043,7 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         let tOut = x.dim(1)
 
         var ctcFrames: [Int32]?
-        let evalStride = usingGPU ? 2 : 8
+        let evalStride = usingGPU ? 1 : 8
         var layerStart = 0
         while layerStart < ec.num_hidden_layers {
             try Task.checkCancellation()
@@ -1119,23 +1125,28 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         usingGPU: Bool,
         gpuPolicy: MLXGPUExecutionPolicy?
     ) throws -> [KV] {
-        try runGPUOrCPU(usingGPU: usingGPU, gpuPolicy: gpuPolicy) {
-            let dc = meta.decoder
-            let heads = dc.num_attention_heads
-            let headDim = dc.head_dim
-            let eps = dc.rms_norm_eps
-            let srcLen = encOut.dim(1)
-            var cross: [KV] = []
-            cross.reserveCapacity(dc.num_hidden_layers)
-            for i in 0..<dc.num_hidden_layers {
+        let dc = meta.decoder
+        let heads = dc.num_attention_heads
+        let headDim = dc.head_dim
+        let eps = dc.rms_norm_eps
+        let srcLen = encOut.dim(1)
+        var cross: [KV] = []
+        cross.reserveCapacity(dc.num_hidden_layers)
+        for i in 0..<dc.num_hidden_layers {
+            try Task.checkCancellation()
+            let kv: KV = try runGPUOrCPU(usingGPU: usingGPU, gpuPolicy: gpuPolicy) {
                 let p = "dec.layers.\(i).cross_attn"
                 let k = rmsNorm(linear(encOut, p + ".k_proj").reshaped(1, srcLen, heads, headDim), p + ".k_norm", eps: eps).transposed(0, 2, 1, 3)
                 let v = linear(encOut, p + ".v_proj").reshaped(1, srcLen, heads, headDim).transposed(0, 2, 1, 3)
-                cross.append((k, v))
+                if usingGPU { eval(k, v) }
+                return (k, v)
             }
-            eval(cross.flatMap { [$0.0, $0.1] })
-            return cross
+            cross.append(kv)
         }
+        if !usingGPU {
+            eval(cross.flatMap { [$0.0, $0.1] })
+        }
+        return cross
     }
 
     private func decodeStep(_ ids: [Int32], offset: Int, cross: [KV], cache: [KV]?) -> (MLXArray, [KV]) {

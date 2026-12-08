@@ -189,6 +189,10 @@ final class CohereTranscribeTests: XCTestCase {
             CohereTranscribeUtils.alignGeneratedWords(generated, to: ctcWords, chunkStart: 0, chunkEnd: 12)
         )
         XCTAssertEqual(aligned.map(\.token), [" Hello", " world.", " Thanks", " everyone."])
+        guard aligned.count == 4 else {
+            XCTFail("Expected 4 aligned tokens, got \(aligned.count)")
+            return
+        }
         XCTAssertEqual(aligned[0].startTime, 0.6, accuracy: 0.001)
         XCTAssertEqual(aligned[2].startTime, 8.5, accuracy: 0.001)
 
@@ -235,37 +239,63 @@ final class CohereTranscribeTests: XCTestCase {
             merged.tokens.map { $0.token.trimmingCharacters(in: .whitespaces) }.joined(separator: " "),
             merged.text
         )
+
+        // Pre-anchor words whose timestamps precede the previous chunk's tail must drop timings
+        // rather than emitting out-of-order token start times.
+        let prevTokens = ["We", "should", "ship", "today."].enumerated().map { idx, word in
+            TimedTranscriptToken(token: " " + word, startTime: 32.0 + Double(idx) * 0.5, endTime: 32.4 + Double(idx) * 0.5, confidence: 1)
+        }
+        let nextTokens = [
+            TimedTranscriptToken(token: " New", startTime: 30.5, endTime: 30.9, confidence: 1),
+            TimedTranscriptToken(token: " item.", startTime: 31.0, endTime: 31.4, confidence: 1),
+            TimedTranscriptToken(token: " We", startTime: 32.0, endTime: 32.4, confidence: 1),
+            TimedTranscriptToken(token: " should", startTime: 32.5, endTime: 32.9, confidence: 1),
+            TimedTranscriptToken(token: " ship", startTime: 33.0, endTime: 33.4, confidence: 1),
+            TimedTranscriptToken(token: " today.", startTime: 33.5, endTime: 33.9, confidence: 1),
+        ]
+        let outOfOrder = CohereTranscribeUtils.mergeOverlappingTranscriptsWithTimings([
+            (text: "We should ship today.", tokens: prevTokens),
+            (text: "New item. We should ship today.", tokens: nextTokens),
+        ])
+        XCTAssertEqual(outOfOrder.text, "We should ship today. New item.")
+        XCTAssertTrue(outOfOrder.tokens.isEmpty)
     }
 
     func testGPUExecutionPolicyDrainsInFlightWorkAndBlocksSubsequentOps() {
         let policy = MLXGPUExecutionPolicy(initialAllowsGPU: true)
-        let entered = DispatchSemaphore(value: 0)
-        let allowFinish = DispatchSemaphore(value: 0)
-        let synchronized = DispatchSemaphore(value: 0)
+        let enteredBody = DispatchSemaphore(value: 0)
+        let allowBodyFinish = DispatchSemaphore(value: 0)
+        let enteredSync = DispatchSemaphore(value: 0)
+        let allowSyncFinish = DispatchSemaphore(value: 0)
         let drained = DispatchSemaphore(value: 0)
 
         DispatchQueue.global(qos: .userInitiated).async {
             try? policy.withGPUPermission(synchronizeOnExit: {
-                synchronized.signal()
+                enteredSync.signal()
+                _ = allowSyncFinish.wait(timeout: .now() + 2)
             }) {
-                entered.signal()
-                _ = allowFinish.wait(timeout: .now() + 2)
+                enteredBody.signal()
+                _ = allowBodyFinish.wait(timeout: .now() + 2)
             }
         }
 
-        XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(enteredBody.wait(timeout: .now() + 2), .success)
 
         DispatchQueue.global(qos: .userInitiated).async {
-            policy.revokeGPUAndDrain(timeout: 2.0)
+            policy.revokeGPUAndDrain()
             drained.signal()
         }
 
-        // Drain must wait while the GPU op is still active.
+        // Drain must wait while the GPU op body is still running.
         XCTAssertEqual(drained.wait(timeout: .now() + 0.05), .timedOut)
 
-        allowFinish.signal()
+        // Allow body to finish, then verify drain stays blocked until synchronizeOnExit completes.
+        allowBodyFinish.signal()
+        XCTAssertEqual(enteredSync.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(drained.wait(timeout: .now() + 0.05), .timedOut)
+
+        allowSyncFinish.signal()
         XCTAssertEqual(drained.wait(timeout: .now() + 2), .success)
-        XCTAssertEqual(synchronized.wait(timeout: .now() + 0.1), .success)
 
         XCTAssertThrowsError(try policy.withGPUPermission(synchronizeOnExit: {}) { 1 }) { error in
             XCTAssertTrue(error is CohereGPUInterruptedError)

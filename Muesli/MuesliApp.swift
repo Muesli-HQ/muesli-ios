@@ -100,6 +100,7 @@ struct MuesliApp: App {
                         coordinator.refreshInlineKeyboardHistory()
                         coordinator.reconcileMeetingRuntime(reason: "foreground")
                         coordinator.prewarmModelIfNeeded(reason: "foreground")
+                        coordinator.prewarmCleanupIfRecordingVoiceNote()
                         coordinator.syncICloudTextIfEnabled(reason: "foreground")
                         coordinator.recoverLongVoiceNotesIfNeeded()
                         KeyboardSpeechModelSync.sync()

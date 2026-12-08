@@ -1,6 +1,7 @@
 import FluidAudio
 import Foundation
 import Speech
+import WhisperKit
 
 enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Sendable {
     case appleSpeech = "apple-speech"
@@ -88,32 +89,77 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         )
     }
 
+    /// One line on what the model is for, worded like the Mac's model cards.
     var detail: String {
         switch self {
-        case .parakeetRedux: "Compact multilingual transcription in 25 languages."
-        case .phonon25: "Multilingual transcription with a smaller download."
-        case .nemotron35: "Live multilingual transcription with automatic language detection."
+        case .parakeetRedux: "A smaller download for dictation in 25 languages."
+        case .phonon25: "Compact multilingual transcription in 25 languages."
+        case .nemotron35: "Live text as you speak in 32 languages, with language detection and punctuation."
         case .appleSpeech: "Private, on-device transcription in your \(DeviceKind.name)’s language. Language assets are managed by iOS."
         case .parakeetUnified:
-            "English transcription with punctuation and capitalization. Results appear after recording."
+            "The best English dictation, with punctuation and capitalization. Text appears after you stop."
         case .parakeetTdtCtc110m:
-            "English transcription with faster setup and a smaller download."
+            "English dictation with the fastest setup and a small download."
         case .parakeetRealtimeEou120m:
-            "Live English transcription for voice notes and meetings."
+            "Live English text as you speak, for voice notes and meetings."
         case .parakeetV3:
-            "Multilingual transcription with broad language coverage."
+            "Fast, reliable dictation in 25 languages."
         case .whisperTinyEnglish:
-            "Smallest English WhisperKit model. Fastest download and lightest storage footprint."
+            "The quickest English-only Whisper option for lightweight notes."
         case .whisperSmallEnglish:
-            "Fast English Whisper model with a practical accuracy and storage balance."
+            "A balanced English-only Whisper option for everyday dictation."
         case .whisperMediumEnglish:
-            "Higher-accuracy English Whisper model for longer recordings, with a larger download."
+            "A larger English-only Whisper option for difficult accents and noisy recordings."
         case .whisperLargeTurbo:
-            "Our most accurate multilingual Whisper option."
+            "Whisper's strongest multilingual option, for mixed languages and difficult audio."
         case .cohereTranscribe2:
             "High-accuracy 2B multilingual model across 14 languages with automatic language detection and disfluency cleanup."
         case .cohereTranscribe2Nano:
             "Fast, lightweight 450M multilingual model across 14 languages with automatic language detection and disfluency cleanup."
+        }
+    }
+
+    /// Spoken languages the model transcribes, as display names. Empty for
+    /// Apple Speech, whose languages come from iOS.
+    var inputLanguages: [String] {
+        let codes: [String]
+        switch self {
+        case .appleSpeech:
+            return []
+        case .parakeetUnified, .parakeetTdtCtc110m, .parakeetRealtimeEou120m,
+             .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish:
+            codes = ["en"]
+        case .parakeetV3, .parakeetRedux, .phonon25:
+            // https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3#description
+            codes = ["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
+                     "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"]
+        case .nemotron35:
+            // NVIDIA's transcription-ready and broad-coverage locales, as on the Mac.
+            codes = ["ar", "bg", "zh", "hr", "cs", "da", "nl", "en", "en-GB", "et", "fi", "fr", "fr-CA",
+                     "de", "hi", "hu", "it", "ja", "ko", "nb", "pl", "pt", "pt-BR", "ro", "ru", "sk",
+                     "es", "es-ES", "sv", "tr", "uk", "vi"]
+        case .cohereTranscribe2, .cohereTranscribe2Nano:
+            codes = ["ar", "zh", "nl", "en", "fr", "de", "el", "it", "ja", "ko", "pl", "pt", "es", "vi"]
+        case .whisperLargeTurbo:
+            codes = Array(Set(Constants.languages.values))
+        }
+        let names = codes.map { Locale.current.localizedString(forIdentifier: $0) ?? $0 }
+        return codes.count == 1 ? names : names.sorted()
+    }
+
+    /// Who made the model and its license, as Markdown links.
+    var credits: String? {
+        switch self {
+        case .parakeetRedux:
+            "[Moondream](https://huggingface.co/moondream/parakeet-redux) · [Core ML by FluidInference](https://huggingface.co/FluidInference/parakeet-redux-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
+        case .phonon25:
+            "[Fermion Research](https://huggingface.co/FermionResearch/Phonon-2.5) · [Core ML conversion](https://huggingface.co/Muesli-HQ/phonon-2.5-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
+        case .cohereTranscribe2:
+            "[Cohere](https://huggingface.co/CohereLabs) · [MLX 8-bit conversion](https://huggingface.co/Muesli-HQ/cohere-transcribe-2.0-mlx-8bit) · [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)"
+        case .cohereTranscribe2Nano:
+            "[Cohere](https://huggingface.co/CohereLabs) · [MLX 8-bit conversion](https://huggingface.co/Muesli-HQ/cohere-transcribe-2.0-nano-mlx-8bit) · [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)"
+        default:
+            nil
         }
     }
 
@@ -146,9 +192,9 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         case .parakeetUnified:
             "~614 MB"
         case .parakeetTdtCtc110m:
-            "Compact download"
+            "~227 MB"
         case .parakeetRealtimeEou120m:
-            "Streaming model"
+            "~224 MB"
         case .parakeetV3:
             "~450 MB"
         case .whisperTinyEnglish:

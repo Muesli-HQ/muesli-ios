@@ -760,7 +760,7 @@ struct DictationView: View {
     private var statusColor: Color {
         if coordinator.isRecording {
             MuesliTheme.recording
-        } else if coordinator.statusText == "Transcribing" {
+        } else if isTranscribing {
             MuesliTheme.transcribing
         } else {
             MuesliTheme.accent
@@ -775,8 +775,9 @@ struct DictationView: View {
         isPreviewWaveformActive || coordinator.isRecording
     }
 
+    /// Also true while the cleanup model works on the transcript.
     private var isTranscribing: Bool {
-        coordinator.statusText == "Transcribing"
+        coordinator.statusText == "Transcribing" || coordinator.statusText == "Cleaning up"
     }
 
     private var recorderWaveformMode: MuesliFloatingWaveformMode {
@@ -793,7 +794,7 @@ struct DictationView: View {
         if isListeningWaveformActive {
             "Listening"
         } else if isTranscribing {
-            "Transcribing"
+            coordinator.statusText
         } else {
             "Ready"
         }
@@ -822,7 +823,7 @@ struct DictationView: View {
         if coordinator.isRecording {
             "Stop Recording"
         } else if isTranscribing {
-            "Transcribing"
+            coordinator.statusText
         } else {
             captureMode == .notepad ? "Start Notepad" : "Start Quick Note"
         }

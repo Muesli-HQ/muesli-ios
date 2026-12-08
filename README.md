@@ -64,7 +64,7 @@ Muesli for iOS is currently distributed to testers through TestFlight. Public Gi
 
 **Requirements**
 
-- macOS with Xcode 26.6+ (Swift 6.3, required by `mlx-swift`)
+- macOS with Xcode 26.4+ (Swift 6.3, needed by MLX Swift)
 - iOS 17+ simulator or device
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 - Apple Developer account for device builds, keyboard extension signing, App Groups, and TestFlight uploads

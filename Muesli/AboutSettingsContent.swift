@@ -222,11 +222,27 @@ struct OpenSourceLibrary: Identifiable, Equatable {
         ),
         OpenSourceLibrary(
             id: "mlx-swift",
-            name: "MLX Swift",
+            name: "MLX Swift and MLX Swift LM",
             license: "MIT",
-            detail: "Apple's array framework for on-device MLX speech inference.",
+            detail: "Apple's machine learning framework, used to run on-device speech recognition and transcript cleanup.",
             icon: "cpu",
-            url: URL(string: "https://github.com/ml-explore/mlx-swift")!
+            url: URL(string: "https://github.com/ml-explore/mlx-swift-lm")!
+        ),
+        OpenSourceLibrary(
+            id: "swift-transformers",
+            name: "Swift Transformers",
+            license: "Apache 2.0",
+            detail: "Hugging Face's tokenizers for the transcript cleanup model.",
+            icon: "textformat",
+            url: URL(string: "https://github.com/huggingface/swift-transformers")!
+        ),
+        OpenSourceLibrary(
+            id: "qwen35",
+            name: "Qwen3.5 0.8B",
+            license: "Apache 2.0",
+            detail: "Base model for Muesli Cleanup Lite, fine-tuned by Muesli for dictation cleanup.",
+            icon: "wand.and.sparkles",
+            url: URL(string: "https://huggingface.co/Qwen/Qwen3.5-0.8B")!
         ),
         OpenSourceLibrary(
             id: "cohere-transcribe-2",

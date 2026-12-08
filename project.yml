@@ -36,6 +36,9 @@ packages:
   TelemetryDeck:
     url: https://github.com/TelemetryDeck/SwiftSDK
     from: "2.12.0"
+  MLXSwift:
+    url: https://github.com/ml-explore/mlx-swift.git
+    exactVersion: "0.32.3"
   WhisperKit:
     url: https://github.com/argmaxinc/WhisperKit.git
     revision: 80d96762fa727f816ffceab76a6529cd12c2726f
@@ -99,6 +102,11 @@ targets:
       - package: FluidAudio
       - package: TelemetryDeck
       - package: WhisperKit
+      # Cohere Transcribe 2 / Nano run on MLX; host app only, never the keyboard.
+      - package: MLXSwift
+        product: MLX
+      - package: MLXSwift
+        product: MLXNN
       - sdk: libsqlite3.tbd
 
   # Side-by-side physical-device lane for validating changes against the
@@ -136,6 +144,11 @@ targets:
       - package: FluidAudio
       - package: TelemetryDeck
       - package: WhisperKit
+      # Cohere Transcribe 2 / Nano run on MLX; host app only, never the keyboard.
+      - package: MLXSwift
+        product: MLX
+      - package: MLXSwift
+        product: MLXNN
       - sdk: libsqlite3.tbd
 
   MuesliLiveActivityExtension:
@@ -248,6 +261,7 @@ targets:
       - path: Tests/MuesliTests/ModelSetupFailureTests.swift
       - path: Tests/MuesliTests/ActionButtonDictationTests.swift
       - path: Tests/MuesliTests/SettingsModelCatalogTests.swift
+      - path: Tests/MuesliTests/CohereTranscribeTests.swift
       - path: Tests/MuesliTests/VoiceNoteTranscriptionStopTests.swift
       - path: Shared
       - path: MuesliKeyboard

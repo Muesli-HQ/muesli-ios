@@ -15,6 +15,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
     case whisperSmallEnglish = "whisper-small-en"
     case whisperMediumEnglish = "whisper-medium-en"
     case whisperLargeTurbo = "whisper-large-turbo"
+    case cohereTranscribe2 = "cohere-transcribe-2"
+    case cohereTranscribe2Nano = "cohere-transcribe-2-nano"
 
     var id: String { rawValue }
 
@@ -40,6 +42,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "Whisper Medium English"
         case .whisperLargeTurbo:
             "Whisper Large Turbo"
+        case .cohereTranscribe2:
+            "Cohere Transcribe 2"
+        case .cohereTranscribe2Nano:
+            "Cohere Transcribe 2 Nano"
         }
     }
 
@@ -65,6 +71,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "Whisper Medium"
         case .whisperLargeTurbo:
             "Whisper Turbo"
+        case .cohereTranscribe2:
+            "Cohere 2"
+        case .cohereTranscribe2Nano:
+            "Cohere 2 Nano"
         }
     }
 
@@ -100,6 +110,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "Higher-accuracy English Whisper model for longer recordings, with a larger download."
         case .whisperLargeTurbo:
             "Our most accurate multilingual Whisper option."
+        case .cohereTranscribe2:
+            "High-accuracy 2B multilingual model across 14 languages with automatic language detection and disfluency cleanup."
+        case .cohereTranscribe2Nano:
+            "Fast, lightweight 450M multilingual model across 14 languages with automatic language detection and disfluency cleanup."
         }
     }
 
@@ -118,7 +132,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "Multilingual"
         case .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish:
             "English only"
-        case .whisperLargeTurbo:
+        case .whisperLargeTurbo, .cohereTranscribe2, .cohereTranscribe2Nano:
             "Multilingual"
         }
     }
@@ -145,6 +159,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "~1.5 GB"
         case .whisperLargeTurbo:
             "~626 MB"
+        case .cohereTranscribe2:
+            "~2.2 GB"
+        case .cohereTranscribe2Nano:
+            "~480 MB"
         }
     }
 
@@ -170,6 +188,10 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "whisper-medium-en"
         case .whisperLargeTurbo:
             "whisper-large-turbo"
+        case .cohereTranscribe2:
+            "cohere-transcribe-2"
+        case .cohereTranscribe2Nano:
+            "cohere-transcribe-2-nano"
         }
     }
 
@@ -187,14 +209,15 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             nil
         case .parakeetV3:
             .v3
-        case .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish, .whisperLargeTurbo:
+        case .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish, .whisperLargeTurbo,
+             .cohereTranscribe2, .cohereTranscribe2Nano:
             nil
         }
     }
 
     var streamingVariant: StreamingModelVariant? {
         switch self {
-        case .parakeetRedux, .phonon25, .nemotron35: nil
+        case .parakeetRedux, .phonon25, .nemotron35, .cohereTranscribe2, .cohereTranscribe2Nano: nil
         case .appleSpeech: nil
         case .parakeetRealtimeEou120m:
             .parakeetEou320ms
@@ -218,12 +241,22 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             .parakeet
         case .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish, .whisperLargeTurbo:
             .whisper
+        case .cohereTranscribe2, .cohereTranscribe2Nano:
+            .cohere
+        }
+    }
+
+    var cohereVariant: CohereTranscribeVariant? {
+        switch self {
+        case .cohereTranscribe2: .standard
+        case .cohereTranscribe2Nano: .nano
+        default: nil
         }
     }
 
     var whisperVariant: String? {
         switch self {
-        case .parakeetRedux, .phonon25, .nemotron35: nil
+        case .parakeetRedux, .phonon25, .nemotron35, .cohereTranscribe2, .cohereTranscribe2Nano: nil
         case .appleSpeech: nil
         case .whisperTinyEnglish:
             "tiny.en"
@@ -243,8 +276,21 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         return ModelBackgroundDownloadService.isModelDownloaded(self)
     }
 
+    /// Cohere Transcribe 2 (2B, ~2.3 GB peak RSS) requires an 8 GB+ device to avoid Jetsam kills.
+    static let cohereStandardMinimumMemoryBytes: UInt64 = 7_500_000_000
+
+    static func isCohereStandardSupported(
+        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> Bool {
+        physicalMemory >= cohereStandardMinimumMemoryBytes
+    }
+
     var isAvailable: Bool {
-        if self == .parakeetRedux || self == .phonon25 || self == .nemotron35 {
+        if self == .cohereTranscribe2 {
+            if #available(iOS 18, *) { return Self.isCohereStandardSupported() }
+            return false
+        }
+        if self == .parakeetRedux || self == .phonon25 || self == .nemotron35 || self == .cohereTranscribe2Nano {
             if #available(iOS 18, *) { return true }
             return false
         }
@@ -264,6 +310,7 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
     case parakeet
     case phonon
     case nemotron
+    case cohere
     case whisper
     case apple
 
@@ -273,6 +320,7 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
         switch self {
         case .phonon: "Phonon"
         case .nemotron: "Nemotron"
+        case .cohere: "Cohere"
         case .parakeet:
             "Parakeet"
         case .apple: "Apple"
@@ -287,6 +335,7 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
             LocalTranscriptionModel.parakeetModels.filter(\.isAvailable)
         case .phonon: LocalTranscriptionModel.availableModels.filter { $0.family == .phonon }
         case .nemotron: LocalTranscriptionModel.availableModels.filter { $0.family == .nemotron }
+        case .cohere: LocalTranscriptionModel.availableModels.filter { $0.family == .cohere }
         case .apple: LocalTranscriptionModel.availableModels.filter { $0.family == .apple }
         case .whisper:
             LocalTranscriptionModel.whisperModels

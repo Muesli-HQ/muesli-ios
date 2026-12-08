@@ -221,6 +221,22 @@ struct OpenSourceLibrary: Identifiable, Equatable {
             url: URL(string: "https://github.com/argmaxinc/WhisperKit")!
         ),
         OpenSourceLibrary(
+            id: "mlx-swift",
+            name: "MLX Swift",
+            license: "MIT",
+            detail: "Apple's array framework for on-device MLX speech inference.",
+            icon: "cpu",
+            url: URL(string: "https://github.com/ml-explore/mlx-swift")!
+        ),
+        OpenSourceLibrary(
+            id: "cohere-transcribe-2",
+            name: "Cohere Transcribe 2",
+            license: "Apache 2.0",
+            detail: "Cohere's multilingual speech recognition models (2B and 450M Nano) across 14 languages.",
+            icon: "waveform.circle",
+            url: URL(string: "https://huggingface.co/CohereLabs")!
+        ),
+        OpenSourceLibrary(
             id: "telemetrydeck",
             name: "TelemetryDeck Swift SDK",
             license: "MIT",

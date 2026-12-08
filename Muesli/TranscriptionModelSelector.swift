@@ -311,6 +311,12 @@ struct TranscriptionModelLogo: View {
                     .background(.white)
             } else if model.family == .phonon {
                 Image(systemName: "waveform").font(.title2)
+            } else if model.family == .cohere {
+                Image("CohereLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .padding(4)
+                    .background(.white)
             } else {
                 OpenAILogoShape()
                     .fill(MuesliTheme.textPrimary)

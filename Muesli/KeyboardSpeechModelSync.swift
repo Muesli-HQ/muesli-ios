@@ -23,7 +23,8 @@ enum KeyboardSpeechModelSync {
         case .nemotron35: .nemotron
         case .parakeetRealtimeEou120m: .eou320
         case .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish, .whisperLargeTurbo: .whisper
-        case .appleSpeech: nil
+        // Apple Speech runs natively; Cohere MLX models exceed the keyboard extension memory limit.
+        case .appleSpeech, .cohereTranscribe2, .cohereTranscribe2Nano: nil
         }
     }
 

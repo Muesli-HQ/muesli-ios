@@ -152,7 +152,7 @@ final class SettingsModelCatalogTests: XCTestCase {
     func testAboutListsEveryDirectThirdPartyRuntimeDependency() {
         XCTAssertEqual(
             OpenSourceLibrary.all.map(\.id),
-            ["fluidaudio", "whisperkit", "telemetrydeck", "sqlite"]
+            ["fluidaudio", "whisperkit", "mlx-swift", "cohere-transcribe-2", "telemetrydeck", "sqlite"]
         )
         XCTAssertTrue(OpenSourceLibrary.all.allSatisfy { !$0.name.isEmpty && !$0.license.isEmpty })
     }

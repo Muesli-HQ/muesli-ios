@@ -704,11 +704,25 @@ struct ModelDownloadSpec: Sendable {
             ]
             requiredSupportingFiles = ["config.json", "generation_config.json"]
             repoRoot = WhisperKitTranscriptionRuntime.modelDirectory(for: whisperVariant)
+        case .cohereTranscribe2, .cohereTranscribe2Nano:
+            guard let variant = model.cohereVariant else { return nil }
+            remotePath = variant.repository
+            subPath = nil
+            requiredModels = []
+            requiredSupportingFiles = CohereTranscribeVariant.requiredSupportingFiles
+            repoRoot = fluidAudioModelsRoot.appendingPathComponent(variant.cacheFolderName, isDirectory: true)
         }
     }
 
-    // Match the macOS validated dense GPU artifact rather than a moving Phonon main.
-    var revision: String { model == .phonon25 ? "a042ef89966d289df295709b58ffdabb50bd2510" : "main" }
+    // Pin validated artifacts rather than moving main branches.
+    var revision: String {
+        switch model {
+        case .phonon25: "a042ef89966d289df295709b58ffdabb50bd2510"
+        case .cohereTranscribe2: CohereTranscribeVariant.standard.revision
+        case .cohereTranscribe2Nano: CohereTranscribeVariant.nano.revision
+        default: "main"
+        }
+    }
 
     func destinationURL(for localPath: String) -> URL {
         repoRoot.appendingPathComponent(localPath)

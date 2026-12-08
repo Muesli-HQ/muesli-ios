@@ -2,6 +2,8 @@ import AVFoundation
 import CoreML
 import Foundation
 @preconcurrency import FluidAudio
+import MLX
+import UIKit
 
 // FluidAudio's offline diarizer internally guards its mutable CoreML state but
 // does not currently declare Sendable conformance.
@@ -30,9 +32,12 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
     private var streamingManager: StreamingEouAsrManager?
     private var whisperRuntime: WhisperKitTranscriptionRuntime?
     private var loadedWhisperModel: LocalTranscriptionModel?
+    private var cohereEngine: Any?
+    private var loadedCohereModel: LocalTranscriptionModel?
     private var isLoadingManager = false
     private var isLoadingStreamingManager = false
     private var isLoadingWhisperRuntime = false
+    private var isLoadingCohere = false
     private var selectedModel = MuesliPreferences.transcriptionModel
     private var diarizationRuntime: FluidAudioDiarizationRuntime?
 
@@ -52,9 +57,14 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         streamingManager = nil
         whisperRuntime = nil
         loadedWhisperModel = nil
+        let hadCohere = cohereEngine != nil
+        cohereEngine = nil
+        loadedCohereModel = nil
         isLoadingManager = false
         isLoadingStreamingManager = false
         isLoadingWhisperRuntime = false
+        isLoadingCohere = false
+        if hadCohere { MLX.Memory.clearCache() }
         if let sessionToRelease { await nemotronSessions.release(sessionToRelease) }
         await runtimeToUnload?.unload()
     }
@@ -64,6 +74,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         if model == .appleSpeech { return appleRuntime != nil }
         if model == .parakeetUnified { return unifiedManager != nil }
         if model == .nemotron35 { return nemotronManager != nil }
+        if model.cohereVariant != nil {
+            return loadedCohereModel == model && cohereEngine != nil
+        }
         if model.family == .whisper {
             return loadedWhisperModel == model && whisperRuntime != nil
         }
@@ -90,9 +103,14 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         streamingManager = nil
         whisperRuntime = nil
         loadedWhisperModel = nil
+        let hadCohere = cohereEngine != nil
+        cohereEngine = nil
+        loadedCohereModel = nil
         isLoadingManager = false
         isLoadingStreamingManager = false
         isLoadingWhisperRuntime = false
+        isLoadingCohere = false
+        if hadCohere { MLX.Memory.clearCache() }
         if let sessionToRelease { await nemotronSessions.release(sessionToRelease) }
     }
 
@@ -113,6 +131,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             _ = try await loadedNemotronManager(progress: progress)
         } else if selectedModel == .parakeetUnified {
             _ = try await loadedUnifiedManager(progress: progress)
+        } else if selectedModel.cohereVariant != nil {
+            guard #available(iOS 18, *) else { throw CocoaError(.featureUnsupported) }
+            _ = try await loadedCohereEngine(onCPU: await Self.shouldUseCPUForMLX(), progress: progress)
         } else if selectedModel.family == .whisper {
             _ = try await loadedWhisperRuntime(progress: progress)
         } else if selectedModel.supportsRealtimeStreaming {
@@ -162,6 +183,10 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         }
         if selectedModel == .nemotron35 {
             return try await transcribeWithNemotron(audioURL: audioURL, progress: progress)
+        }
+        if selectedModel.cohereVariant != nil {
+            guard #available(iOS 18, *) else { throw CocoaError(.featureUnsupported) }
+            return try await transcribeWithCohere(audioURL: audioURL, progress: progress)
         }
         if selectedModel.family == .whisper {
             return try await transcribeWithWhisperKit(audioURL: audioURL, progress: progress)
@@ -403,6 +428,72 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         unifiedManager = manager
         progress?(1, "Parakeet Unified ready")
         return manager
+    }
+
+    @available(iOS 18, *)
+    private func loadedCohereEngine(
+        onCPU: Bool,
+        progress: (@Sendable (Double, String?) -> Void)?
+    ) async throws -> CohereV2MLXEngine {
+        let generation = modelGeneration
+        while isLoadingCohere {
+            try await Task.sleep(for: .milliseconds(150))
+            guard generation == modelGeneration else { throw CancellationError() }
+        }
+        try Task.checkCancellation()
+        let model = selectedModel
+        guard let variant = model.cohereVariant, generation == modelGeneration else { throw CancellationError() }
+        if let existing = cohereEngine as? CohereV2MLXEngine, loadedCohereModel == model {
+            return existing
+        }
+        isLoadingCohere = true
+        defer { if generation == modelGeneration { isLoadingCohere = false } }
+        let directory = try localModelDirectory(for: model)
+        progress?(0.9, "Loading downloaded model...")
+        let engine = try Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
+            try CohereV2MLXEngine(variant: variant, directory: directory)
+        }
+        try Task.checkCancellation()
+        guard generation == modelGeneration else { throw CancellationError() }
+        cohereEngine = engine
+        loadedCohereModel = model
+        progress?(1, "\(model.shortName) ready")
+        return engine
+    }
+
+    @available(iOS 18, *)
+    private func transcribeWithCohere(
+        audioURL: URL,
+        progress: (@Sendable (TranscriptionProgressUpdate) -> Void)?
+    ) async throws -> DetailedTranscriptionResult {
+        let onCPU = await Self.shouldUseCPUForMLX()
+        let samples = try AudioConverter().resampleAudioFile(audioURL)
+        let engine = try await loadedCohereEngine(onCPU: onCPU) { fraction, message in
+            progress?(.init(fractionCompleted: fraction, message: message))
+        }
+        try Task.checkCancellation()
+        progress?(.init(fractionCompleted: 0, message: "Transcribing"))
+        let mode: CohereTranscribeMode = MuesliPreferences.fillerWordRemovalEnabled ? .clean : .verbatim
+        let text = try Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
+            try engine.transcribe(samples: samples, language: .defaultLanguage, mode: mode) { fraction in
+                progress?(.init(fractionCompleted: fraction, message: "Transcribing"))
+            }
+        }
+        try Task.checkCancellation()
+        progress?(.init(fractionCompleted: 1, message: "Transcription complete"))
+        return DetailedTranscriptionResult(
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            duration: Double(samples.count) / 16_000,
+            tokens: []
+        )
+    }
+
+    @MainActor private static func shouldUseCPUForMLX() -> Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return UIApplication.shared.applicationState != .active
+        #endif
     }
 
     // Redux avoids its unsupported 2-bit ANE path, as on macOS. Phonon uses

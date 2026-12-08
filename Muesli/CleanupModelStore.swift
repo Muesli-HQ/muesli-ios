@@ -104,15 +104,19 @@ final class CleanupModelStore {
         downloader.cancel()
         await QwenCleanupEngine.shared.unload()
         CleanupModelFiles.removeAll(for: release)
-        state = .notDownloaded
+        // If the files couldn't be removed, keep showing the model as installed.
+        state = CleanupModelFiles.isInstalled(release) ? .ready : .notDownloaded
     }
 
     private func apply(_ event: CleanupModelDownloader.Event) {
         switch event {
         case .progress(let received):
             // Late progress after cancel or completion must not reopen the bar.
-            if case .downloading = state { state = .downloading(receivedBytes: received) }
-            else if case .notDownloaded = state { state = .downloading(receivedBytes: received) }
+            // After one file is checked, other files can still be downloading.
+            switch state {
+            case .downloading, .notDownloaded, .verifying: state = .downloading(receivedBytes: received)
+            case .ready, .failed: break
+            }
         case .verifying:
             state = .verifying
         case .installed:
@@ -203,6 +207,9 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
     private var eventHandler: (@Sendable (Event) -> Void)?
     private var receivedBytes: [String: Int64] = [:]
     private var isCancelling = false
+    /// Set once the user starts a download, so a stale failure from the launch
+    /// check doesn't land on it.
+    private var startRequested = false
     private var failure: String?
     private var backgroundCompletionHandler: (() -> Void)?
 
@@ -241,7 +248,7 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
                 let running = tasks.filter { $0.state == .running || $0.state == .suspended }
                 if !running.isEmpty {
                     self.emit(.progress(self.totalReceived()))
-                } else if self.finishIfComplete() == false, self.hasStagedFiles() {
+                } else if self.finishIfComplete() == false, !self.startRequested, self.hasStagedFiles() {
                     // Leftover partial work from an earlier attempt: show it as resumable.
                     self.emit(.failed("The download stopped. Try again to continue."))
                 }
@@ -250,6 +257,7 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
     }
 
     func start() {
+        queue.sync { startRequested = true }
         session.getAllTasks { tasks in
             self.queue.async {
                 self.isCancelling = false
@@ -293,6 +301,9 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
                 for file in self.release.files {
                     try? FileManager.default.removeItem(at: self.resumeDataURL(for: file))
                 }
+                // Cancel discards the download, so finished files don't stay
+                // on disk with no way to delete them.
+                try? FileManager.default.removeItem(at: self.staging)
                 self.emit(.cancelled)
             }
         }
@@ -325,6 +336,7 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: location, to: destination)
+            if file.size > 50_000_000 { emit(.progress(totalReceived())) }
         } catch {
             failure = "Couldn't save the model. Check your free space."
         }
@@ -346,6 +358,8 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        // Install before telling iOS we're done, as it may suspend the app then.
+        if !isCancelling { finishIfComplete() }
         let handler = backgroundCompletionHandler
         backgroundCompletionHandler = nil
         DispatchQueue.main.async { handler?() }

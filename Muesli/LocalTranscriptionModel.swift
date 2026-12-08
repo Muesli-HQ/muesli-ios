@@ -355,11 +355,11 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
     case parakeet
     case phonon
     case nemotron
-    case canary
-    case bark
     case fluidVoice
+    case bark
     case whisper
     case apple
+    case canary
 
     var id: String { rawValue }
 
@@ -374,7 +374,7 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
             "Parakeet"
         case .apple: "Apple"
         case .whisper:
-            "WhisperKit"
+            "Whisper"
         }
     }
 

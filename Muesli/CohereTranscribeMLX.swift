@@ -154,35 +154,69 @@ enum CohereTranscribeUtils {
     /// seam overlaps are deduplicated while preserving distinct numbers and non-overlap text.
     /// Falls back to script-aware character matching for unspaced scripts (e.g. CJK).
     static func mergeOverlappingTranscripts(_ transcripts: [String]) -> String {
-        guard transcripts.count > 1 else {
-            return transcripts.first ?? ""
+        mergeOverlappingTranscriptsWithTimings(
+            transcripts.map { (text: $0, tokens: nil) }
+        ).text
+    }
+
+    /// Merge chunk texts and optional word-aligned tokens in lockstep so surviving tokens
+    /// always match the merged transcript word-for-word. Drops all timings (returning `[]`)
+    /// if any non-empty chunk lacks aligned timings or uses character-level unspaced merging.
+    static func mergeOverlappingTranscriptsWithTimings(
+        _ chunks: [(text: String, tokens: [TimedTranscriptToken]?)]
+    ) -> CohereTranscriptionOutput {
+        guard !chunks.isEmpty else {
+            return CohereTranscriptionOutput(text: "", tokens: [])
+        }
+        if chunks.count == 1 {
+            let first = chunks[0]
+            let words = first.text.split(whereSeparator: \.isWhitespace)
+            if let tokens = first.tokens, tokens.count == words.count {
+                return CohereTranscriptionOutput(text: first.text, tokens: tokens)
+            }
+            return CohereTranscriptionOutput(text: first.text, tokens: [])
         }
 
         let normalize: (String) -> String = { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
 
-        var merged = transcripts[0]
-        for i in 1..<transcripts.count {
-            let nextChunk = transcripts[i]
+        var merged = ""
+        var mergedTokens: [TimedTranscriptToken] = []
+        var timingsValid = true
+
+        for chunk in chunks {
+            let nextChunk = chunk.text
             guard !nextChunk.isEmpty else { continue }
+
+            let nextWords = nextChunk.split(whereSeparator: \.isWhitespace).map(String.init)
+            let chunkTokens: [TimedTranscriptToken]?
+            if timingsValid, let tokens = chunk.tokens, tokens.count == nextWords.count {
+                chunkTokens = tokens
+            } else {
+                timingsValid = false
+                chunkTokens = nil
+            }
+
             guard !merged.isEmpty else {
                 merged = nextChunk
+                if let chunkTokens {
+                    mergedTokens = chunkTokens
+                }
                 continue
             }
 
             let prevWords = merged.split(whereSeparator: \.isWhitespace).map(String.init)
-            let nextWords = nextChunk.split(whereSeparator: \.isWhitespace).map(String.init)
 
             let prevTokens: [(index: Int, norm: String)] = prevWords.enumerated().compactMap { idx, word in
                 let norm = normalize(word)
                 return norm.isEmpty ? nil : (idx, norm)
             }
-            let nextTokens: [(index: Int, norm: String)] = nextWords.enumerated().compactMap { idx, word in
+            let nextNormTokens: [(index: Int, norm: String)] = nextWords.enumerated().compactMap { idx, word in
                 let norm = normalize(word)
                 return norm.isEmpty ? nil : (idx, norm)
             }
 
             let tail = Array(prevTokens.suffix(40))
-            let head = Array(nextTokens.prefix(40))
+            let head = Array(nextNormTokens.prefix(40))
 
             var bestHeadStart = -1
             var bestHeadEnd = 0
@@ -218,17 +252,149 @@ enum CohereTranscribeUtils {
                 let postOverlap = nextWords[dropEndWordIndex...].joined(separator: " ")
                 let newContent = [preAnchor, postOverlap].filter { !$0.isEmpty }.joined(separator: " ")
                 if !newContent.isEmpty {
+                    let joinedUnspaced = isUnspacedBoundary(merged, newContent)
                     merged = appendTranscriptPiece(merged, newContent)
+                    if timingsValid, !joinedUnspaced, let chunkTokens {
+                        mergedTokens.append(contentsOf: chunkTokens[..<dropStartWordIndex])
+                        mergedTokens.append(contentsOf: chunkTokens[dropEndWordIndex...])
+                    } else {
+                        timingsValid = false
+                    }
                 }
             } else if (containsUnspacedScript(String(merged.suffix(80))) || containsUnspacedScript(String(nextChunk.prefix(80)))),
                       let unspacedMerged = mergeUnspacedOverlap(merged: merged, next: nextChunk) {
                 merged = unspacedMerged
+                timingsValid = false
             } else {
+                let joinedUnspaced = isUnspacedBoundary(merged, nextChunk)
                 merged = appendTranscriptPiece(merged, nextChunk)
+                if timingsValid, !joinedUnspaced, let chunkTokens {
+                    mergedTokens.append(contentsOf: chunkTokens)
+                } else {
+                    timingsValid = false
+                }
             }
         }
 
-        return merged
+        let finalWords = merged.split(whereSeparator: \.isWhitespace)
+        if !timingsValid || mergedTokens.count != finalWords.count {
+            return CohereTranscriptionOutput(text: merged, tokens: [])
+        }
+        return CohereTranscriptionOutput(text: merged, tokens: mergedTokens)
+    }
+
+    /// Align the decoder's generated words onto CTC word timestamps using monotonic LCS.
+    /// Preserves the exact generated wording, punctuation, and `.clean`/`.verbatim` output.
+    /// Returns `nil` when alignment coverage is too low or the text is unspaced, allowing
+    /// callers to fall back to unlabeled transcript text rather than altering words.
+    static func alignGeneratedWords(
+        _ text: String,
+        to ctcWords: [TimedTranscriptToken],
+        chunkStart: TimeInterval,
+        chunkEnd: TimeInterval
+    ) -> [TimedTranscriptToken]? {
+        let genWords = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !genWords.isEmpty, !ctcWords.isEmpty else { return nil }
+        if containsUnspacedScript(text), genWords.count < 3 {
+            return nil
+        }
+
+        let normalize: (String) -> String = { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let genNorms = genWords.map(normalize)
+        let ctcNorms = ctcWords.map { normalize($0.token) }
+        let nonEmptyGenCount = genNorms.filter { !$0.isEmpty }.count
+        guard nonEmptyGenCount > 0 else { return nil }
+
+        let m = genWords.count
+        let n = ctcWords.count
+        let cols = n + 1
+        var dp = [Int32](repeating: 0, count: (m + 1) * cols)
+        for i in stride(from: m - 1, through: 0, by: -1) {
+            let gn = genNorms[i]
+            for j in stride(from: n - 1, through: 0, by: -1) {
+                if !gn.isEmpty && gn == ctcNorms[j] {
+                    dp[i * cols + j] = dp[(i + 1) * cols + (j + 1)] + 1
+                } else {
+                    dp[i * cols + j] = max(dp[(i + 1) * cols + j], dp[i * cols + (j + 1)])
+                }
+            }
+        }
+
+        var matched: [(genIdx: Int, ctcIdx: Int)] = []
+        matched.reserveCapacity(Int(dp[0]))
+        var i = 0
+        var j = 0
+        while i < m && j < n {
+            if !genNorms[i].isEmpty && genNorms[i] == ctcNorms[j],
+               dp[i * cols + j] == dp[(i + 1) * cols + (j + 1)] + 1 {
+                matched.append((i, j))
+                i += 1
+                j += 1
+            } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+                i += 1
+            } else {
+                j += 1
+            }
+        }
+
+        let minMatches = max(1, (nonEmptyGenCount + 1) / 2)
+        guard matched.count >= minMatches else { return nil }
+
+        var starts = [TimeInterval](repeating: 0, count: m)
+        var ends = [TimeInterval](repeating: 0, count: m)
+        var isAnchored = [Bool](repeating: false, count: m)
+
+        for pair in matched {
+            let timing = ctcWords[pair.ctcIdx]
+            starts[pair.genIdx] = timing.startTime
+            ends[pair.genIdx] = max(timing.endTime, timing.startTime)
+            isAnchored[pair.genIdx] = true
+        }
+
+        // Interpolate timestamps smoothly for unmatched generated words (e.g. "6." vs "six").
+        var idx = 0
+        while idx < m {
+            if isAnchored[idx] {
+                idx += 1
+                continue
+            }
+            let runStart = idx
+            while idx < m && !isAnchored[idx] {
+                idx += 1
+            }
+            let runEnd = idx
+            let count = runEnd - runStart
+            let spanStart: TimeInterval
+            if runStart > 0 {
+                spanStart = ends[runStart - 1]
+            } else {
+                let firstAnchorStart = starts[runEnd]
+                spanStart = min(ctcWords[0].startTime, firstAnchorStart)
+            }
+            let spanEnd: TimeInterval
+            if runEnd < m {
+                spanEnd = max(spanStart, starts[runEnd])
+            } else {
+                let ctcEnd = ctcWords[n - 1].endTime
+                spanEnd = max(spanStart, min(chunkEnd, max(spanStart, ctcEnd)))
+            }
+            let step = (spanEnd - spanStart) / Double(count)
+            for offset in 0..<count {
+                let wStart = spanStart + step * Double(offset)
+                let wEnd = spanStart + step * Double(offset + 1)
+                starts[runStart + offset] = wStart
+                ends[runStart + offset] = max(wEnd, wStart)
+            }
+        }
+
+        return (0..<m).map { k in
+            TimedTranscriptToken(
+                token: " " + genWords[k],
+                startTime: starts[k],
+                endTime: max(ends[k], starts[k]),
+                confidence: 1.0
+            )
+        }
     }
 
     static func cleanTranscript(_ text: String, mode: CohereTranscribeMode = .clean) -> String {
@@ -831,11 +997,14 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         MLXFast.rmsNorm(x, weight: w[prefix + ".weight"]!, eps: eps)
     }
 
-    private func checkGPUAllowed(_ usingGPU: Bool, shouldUseGPU: () -> Bool) throws {
-        guard usingGPU, !shouldUseGPU() else { return }
-        Stream.gpu.synchronize()
-        MLX.Memory.clearCache()
-        throw CohereGPUInterruptedError()
+    private func runGPUOrCPU<T>(
+        usingGPU: Bool,
+        gpuPolicy: MLXGPUExecutionPolicy?,
+        _ body: () throws -> T
+    ) throws -> T {
+        guard usingGPU else { return try body() }
+        guard let gpuPolicy else { throw CohereGPUInterruptedError() }
+        return try gpuPolicy.withGPUPermission(body)
     }
 
     private func encode(
@@ -843,7 +1012,7 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         frames: Int,
         captureCTC: Bool,
         usingGPU: Bool,
-        shouldUseGPU: () -> Bool
+        gpuPolicy: MLXGPUExecutionPolicy?
     ) throws -> (projected: MLXArray, ctcFrames: [Int32]?) {
         let ec = meta.encoder
         let eps = ec.rms_norm_eps
@@ -852,77 +1021,85 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         let scale = Float(1.0 / sqrt(Double(headDim)))
         let tsLayer = captureCTC ? meta.alignment?.word_timestamp_layer : nil
 
-        try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
-        var x = MLXArray(melData, [1, frames, ec.num_mel_bins, 1]).asType(.float16)
-        x = silu(conv2d(x, w["enc.sub.conv.0.weight"]!, stride: [2, 2], padding: [1, 1]) + w["enc.sub.conv.0.bias"]!)
-        x = conv2d(x, w["enc.sub.conv.2.weight"]!, stride: [2, 2], padding: [1, 1], groups: ec.subsampling_conv_channels) + w["enc.sub.conv.2.bias"]!
-        x = silu(conv2d(x, w["enc.sub.conv.3.weight"]!, stride: [1, 1], padding: [0, 0]) + w["enc.sub.conv.3.bias"]!)
-        x = conv2d(x, w["enc.sub.conv.5.weight"]!, stride: [2, 2], padding: [1, 1], groups: ec.subsampling_conv_channels) + w["enc.sub.conv.5.bias"]!
-        x = silu(conv2d(x, w["enc.sub.conv.6.weight"]!, stride: [1, 1], padding: [0, 0]) + w["enc.sub.conv.6.bias"]!)
-
+        var x: MLXArray = try runGPUOrCPU(usingGPU: usingGPU, gpuPolicy: gpuPolicy) {
+            var y = MLXArray(melData, [1, frames, ec.num_mel_bins, 1]).asType(.float16)
+            y = silu(conv2d(y, w["enc.sub.conv.0.weight"]!, stride: [2, 2], padding: [1, 1]) + w["enc.sub.conv.0.bias"]!)
+            y = conv2d(y, w["enc.sub.conv.2.weight"]!, stride: [2, 2], padding: [1, 1], groups: ec.subsampling_conv_channels) + w["enc.sub.conv.2.bias"]!
+            y = silu(conv2d(y, w["enc.sub.conv.3.weight"]!, stride: [1, 1], padding: [0, 0]) + w["enc.sub.conv.3.bias"]!)
+            y = conv2d(y, w["enc.sub.conv.5.weight"]!, stride: [2, 2], padding: [1, 1], groups: ec.subsampling_conv_channels) + w["enc.sub.conv.5.bias"]!
+            y = silu(conv2d(y, w["enc.sub.conv.6.weight"]!, stride: [1, 1], padding: [0, 0]) + w["enc.sub.conv.6.bias"]!)
+            let tOut = y.dim(1)
+            y = y.transposed(0, 1, 3, 2).reshaped(1, tOut, -1)
+            y = linear(y, "enc.sub.out", hasBias: true)
+            if usingGPU { eval(y) }
+            return y
+        }
         let tOut = x.dim(1)
-        x = x.transposed(0, 1, 3, 2).reshaped(1, tOut, -1)
-        x = linear(x, "enc.sub.out", hasBias: true)
 
         var ctcFrames: [Int32]?
         let evalStride = usingGPU ? 2 : 8
-        for i in 0..<ec.num_hidden_layers {
+        var layerStart = 0
+        while layerStart < ec.num_hidden_layers {
             try Task.checkCancellation()
-            try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
-            let p = "enc.layers.\(i)"
+            let layerEnd = min(layerStart + evalStride, ec.num_hidden_layers)
+            try runGPUOrCPU(usingGPU: usingGPU, gpuPolicy: gpuPolicy) {
+                for i in layerStart..<layerEnd {
+                    try Task.checkCancellation()
+                    let p = "enc.layers.\(i)"
 
-            let n1 = rmsNorm(x, p + ".norm_ff1", eps: eps)
-            let ff1 = linear(
-                silu(linear(n1, p + ".ff1.gate_proj", hasBias: true)) * linear(n1, p + ".ff1.up_proj", hasBias: true),
-                p + ".ff1.down_proj",
-                hasBias: true
-            )
-            x = x + Float(0.5) * ff1
+                    let n1 = rmsNorm(x, p + ".norm_ff1", eps: eps)
+                    let ff1 = linear(
+                        silu(linear(n1, p + ".ff1.gate_proj", hasBias: true)) * linear(n1, p + ".ff1.up_proj", hasBias: true),
+                        p + ".ff1.down_proj",
+                        hasBias: true
+                    )
+                    x = x + Float(0.5) * ff1
 
-            let na = rmsNorm(x, p + ".norm_attn", eps: eps)
-            var q = rmsNorm(linear(na, p + ".attn.q_proj").reshaped(1, tOut, heads, headDim), p + ".attn.q_norm", eps: eps).transposed(0, 2, 1, 3)
-            var k = rmsNorm(linear(na, p + ".attn.k_proj").reshaped(1, tOut, heads, headDim), p + ".attn.k_norm", eps: eps).transposed(0, 2, 1, 3)
-            let v = linear(na, p + ".attn.v_proj").reshaped(1, tOut, heads, headDim).transposed(0, 2, 1, 3)
-            q = MLXFast.RoPE(q, dimensions: headDim, traditional: false, base: ec.rope_theta, scale: 1.0, offset: 0)
-            k = MLXFast.RoPE(k, dimensions: headDim, traditional: false, base: ec.rope_theta, scale: 1.0, offset: 0)
-            let a = MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: scale, mask: .none)
-                .transposed(0, 2, 1, 3).reshaped(1, tOut, ec.hidden_size)
-            x = x + linear(a, p + ".attn.o_proj", hasBias: true)
+                    let na = rmsNorm(x, p + ".norm_attn", eps: eps)
+                    var q = rmsNorm(linear(na, p + ".attn.q_proj").reshaped(1, tOut, heads, headDim), p + ".attn.q_norm", eps: eps).transposed(0, 2, 1, 3)
+                    var k = rmsNorm(linear(na, p + ".attn.k_proj").reshaped(1, tOut, heads, headDim), p + ".attn.k_norm", eps: eps).transposed(0, 2, 1, 3)
+                    let v = linear(na, p + ".attn.v_proj").reshaped(1, tOut, heads, headDim).transposed(0, 2, 1, 3)
+                    q = MLXFast.RoPE(q, dimensions: headDim, traditional: false, base: ec.rope_theta, scale: 1.0, offset: 0)
+                    k = MLXFast.RoPE(k, dimensions: headDim, traditional: false, base: ec.rope_theta, scale: 1.0, offset: 0)
+                    let a = MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: scale, mask: .none)
+                        .transposed(0, 2, 1, 3).reshaped(1, tOut, ec.hidden_size)
+                    x = x + linear(a, p + ".attn.o_proj", hasBias: true)
 
-            let nc = rmsNorm(x, p + ".norm_conv", eps: eps)
-            let pw1 = linear(nc, p + ".conv.pw1", hasBias: true)
-            let halves = pw1.split(parts: 2, axis: -1)
-            var h = halves[0] * sigmoid(halves[1])
-            let pad = (ec.conv_kernel_size - 1) / 2
-            h = conv1d(h, w[p + ".conv.dw.weight"]!, stride: 1, padding: pad, groups: ec.hidden_size) + w[p + ".conv.dw.bias"]!
-            h = silu(h)
-            x = x + linear(h, p + ".conv.pw2", hasBias: true)
+                    let nc = rmsNorm(x, p + ".norm_conv", eps: eps)
+                    let pw1 = linear(nc, p + ".conv.pw1", hasBias: true)
+                    let halves = pw1.split(parts: 2, axis: -1)
+                    var h = halves[0] * sigmoid(halves[1])
+                    let pad = (ec.conv_kernel_size - 1) / 2
+                    h = conv1d(h, w[p + ".conv.dw.weight"]!, stride: 1, padding: pad, groups: ec.hidden_size) + w[p + ".conv.dw.bias"]!
+                    h = silu(h)
+                    x = x + linear(h, p + ".conv.pw2", hasBias: true)
 
-            let n2 = rmsNorm(x, p + ".norm_ff2", eps: eps)
-            let ff2 = linear(
-                silu(linear(n2, p + ".ff2.gate_proj", hasBias: true)) * linear(n2, p + ".ff2.up_proj", hasBias: true),
-                p + ".ff2.down_proj",
-                hasBias: true
-            )
-            x = x + Float(0.5) * ff2
+                    let n2 = rmsNorm(x, p + ".norm_ff2", eps: eps)
+                    let ff2 = linear(
+                        silu(linear(n2, p + ".ff2.gate_proj", hasBias: true)) * linear(n2, p + ".ff2.up_proj", hasBias: true),
+                        p + ".ff2.down_proj",
+                        hasBias: true
+                    )
+                    x = x + Float(0.5) * ff2
 
-            if let tsLayer, i == tsLayer, w["align.ctc.weight"] != nil {
-                try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
-                let logits = linear(x, "align.ctc", hasBias: true).squeezed(axis: 0)
-                let ids = argMax(logits, axis: -1).asType(.int32)
-                eval(ids)
-                ctcFrames = ids.asArray(Int32.self)
-            }
-            if (i + 1) % evalStride == 0 {
-                try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
+                    if let tsLayer, i == tsLayer, w["align.ctc.weight"] != nil {
+                        let logits = linear(x, "align.ctc", hasBias: true).squeezed(axis: 0)
+                        let ids = argMax(logits, axis: -1).asType(.int32)
+                        eval(ids)
+                        ctcFrames = ids.asArray(Int32.self)
+                    }
+                }
                 eval(x)
             }
+            layerStart = layerEnd
         }
 
-        try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
-        x = rmsNorm(x, "enc.final_norm", eps: eps)
-        let projected = linear(x, "enc.bridge")
-        eval(projected)
+        let projected: MLXArray = try runGPUOrCPU(usingGPU: usingGPU, gpuPolicy: gpuPolicy) {
+            let normed = rmsNorm(x, "enc.final_norm", eps: eps)
+            let proj = linear(normed, "enc.bridge")
+            eval(proj)
+            return proj
+        }
         return (projected, ctcFrames)
     }
 
@@ -940,25 +1117,25 @@ final class CohereV2MLXEngine: @unchecked Sendable {
     private func precomputeCrossKV(
         _ encOut: MLXArray,
         usingGPU: Bool,
-        shouldUseGPU: () -> Bool
+        gpuPolicy: MLXGPUExecutionPolicy?
     ) throws -> [KV] {
-        try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
-        let dc = meta.decoder
-        let heads = dc.num_attention_heads
-        let headDim = dc.head_dim
-        let eps = dc.rms_norm_eps
-        let srcLen = encOut.dim(1)
-        var cross: [KV] = []
-        cross.reserveCapacity(dc.num_hidden_layers)
-        for i in 0..<dc.num_hidden_layers {
-            let p = "dec.layers.\(i).cross_attn"
-            let k = rmsNorm(linear(encOut, p + ".k_proj").reshaped(1, srcLen, heads, headDim), p + ".k_norm", eps: eps).transposed(0, 2, 1, 3)
-            let v = linear(encOut, p + ".v_proj").reshaped(1, srcLen, heads, headDim).transposed(0, 2, 1, 3)
-            cross.append((k, v))
+        try runGPUOrCPU(usingGPU: usingGPU, gpuPolicy: gpuPolicy) {
+            let dc = meta.decoder
+            let heads = dc.num_attention_heads
+            let headDim = dc.head_dim
+            let eps = dc.rms_norm_eps
+            let srcLen = encOut.dim(1)
+            var cross: [KV] = []
+            cross.reserveCapacity(dc.num_hidden_layers)
+            for i in 0..<dc.num_hidden_layers {
+                let p = "dec.layers.\(i).cross_attn"
+                let k = rmsNorm(linear(encOut, p + ".k_proj").reshaped(1, srcLen, heads, headDim), p + ".k_norm", eps: eps).transposed(0, 2, 1, 3)
+                let v = linear(encOut, p + ".v_proj").reshaped(1, srcLen, heads, headDim).transposed(0, 2, 1, 3)
+                cross.append((k, v))
+            }
+            eval(cross.flatMap { [$0.0, $0.1] })
+            return cross
         }
-        try checkGPUAllowed(usingGPU, shouldUseGPU: shouldUseGPU)
-        eval(cross.flatMap { [$0.0, $0.1] })
-        return cross
     }
 
     private func decodeStep(_ ids: [Int32], offset: Int, cross: [KV], cache: [KV]?) -> (MLXArray, [KV]) {
@@ -1028,7 +1205,7 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         language: CohereTranscribeLanguage = .defaultLanguage,
         mode: CohereTranscribeMode = .clean,
         wordTiming: Bool = true,
-        shouldUseGPU: @Sendable () -> Bool = { false },
+        gpuPolicy: MLXGPUExecutionPolicy? = nil,
         onChunkProgress: ((Double) -> Void)? = nil
     ) throws -> CohereTranscriptionOutput {
         defer { MLX.Memory.clearCache() }
@@ -1055,15 +1232,14 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         let prompt = language.promptIds(mode: mode)
         let eos = Int32(meta.decoder.eos_token_id)
 
-        var chunkTexts: [String] = []
-        var allTokens: [TimedTranscriptToken] = []
-        for (chunkIdx, chunk) in chunks.enumerated() {
+        var chunkOutputs: [(text: String, tokens: [TimedTranscriptToken]?)] = []
+        for chunk in chunks {
             try Task.checkCancellation()
             if !Self.isSilentChunk(chunk.slice) {
                 let (melData, frames) = mel.compute(audio: Array(chunk.slice))
                 if frames > 0 {
                     let chunkResult: (text: String, ctcFrames: [Int32]?) = try CohereTranscribeUtils.executeWithGPUFallback(
-                        shouldUseGPU: shouldUseGPU
+                        shouldUseGPU: { gpuPolicy?.allowsGPU ?? false }
                     ) { useGPU in
                         try Stream.withNewDefaultStream(device: useGPU ? .gpu : .cpu) {
                             defer { MLX.Memory.clearCache() }
@@ -1072,29 +1248,41 @@ final class CohereV2MLXEngine: @unchecked Sendable {
                                 frames: frames,
                                 captureCTC: wordTiming,
                                 usingGPU: useGPU,
-                                shouldUseGPU: shouldUseGPU
+                                gpuPolicy: gpuPolicy
                             )
                             let cross = try precomputeCrossKV(
                                 encOut,
                                 usingGPU: useGPU,
-                                shouldUseGPU: shouldUseGPU
+                                gpuPolicy: gpuPolicy
                             )
 
-                            try checkGPUAllowed(useGPU, shouldUseGPU: shouldUseGPU)
-                            var (logits, cache) = decodeStep(prompt, offset: 0, cross: cross, cache: nil)
-                            var nextTok = argMax(logits, axis: -1).item(Int32.self)
+                            var (nextTok, cache): (Int32, [KV]) = try runGPUOrCPU(
+                                usingGPU: useGPU,
+                                gpuPolicy: gpuPolicy
+                            ) {
+                                let step = decodeStep(prompt, offset: 0, cross: cross, cache: nil)
+                                let tok = argMax(step.0, axis: -1).item(Int32.self)
+                                return (tok, step.1)
+                            }
                             var offset = prompt.count
                             var generated: [Int32] = []
                             while nextTok != eos && generated.count < CohereTranscribeConfig.maxSeqLen {
                                 try Task.checkCancellation()
-                                try checkGPUAllowed(useGPU, shouldUseGPU: shouldUseGPU)
                                 generated.append(nextTok)
-                                let step = decodeStep([nextTok], offset: offset, cross: cross, cache: cache)
-                                logits = step.0
-                                cache = step.1
+                                let stepToken = nextTok
+                                let stepOffset = offset
+                                let currentCache = cache
+                                let next: (Int32, [KV]) = try runGPUOrCPU(
+                                    usingGPU: useGPU,
+                                    gpuPolicy: gpuPolicy
+                                ) {
+                                    let step = decodeStep([stepToken], offset: stepOffset, cross: cross, cache: currentCache)
+                                    let tok = argMax(step.0, axis: -1).item(Int32.self)
+                                    return (tok, step.1)
+                                }
+                                nextTok = next.0
+                                cache = next.1
                                 offset += 1
-                                try checkGPUAllowed(useGPU, shouldUseGPU: shouldUseGPU)
-                                nextTok = argMax(logits, axis: -1).item(Int32.self)
                             }
 
                             let text = CohereTranscribeUtils.cleanTranscript(tokenizer.decode(generated), mode: mode)
@@ -1102,25 +1290,28 @@ final class CohereV2MLXEngine: @unchecked Sendable {
                         }
                     }
 
-                    if !chunkResult.text.isEmpty { chunkTexts.append(chunkResult.text) }
-                    if wordTiming, let ctcFrames = chunkResult.ctcFrames {
-                        let chunkStartSec = Double(chunk.startSample) / Double(CohereTranscribeConfig.sampleRate)
-                        let chunkTokens = decodeWordTimings(from: ctcFrames, chunkOffsetSeconds: chunkStartSec)
-                        if chunkIdx == 0 || allTokens.isEmpty {
-                            allTokens.append(contentsOf: chunkTokens)
+                    if !chunkResult.text.isEmpty {
+                        let alignedTokens: [TimedTranscriptToken]?
+                        if wordTiming, let ctcFrames = chunkResult.ctcFrames {
+                            let chunkStartSec = Double(chunk.startSample) / Double(CohereTranscribeConfig.sampleRate)
+                            let chunkEndSec = Double(chunk.endSample) / Double(CohereTranscribeConfig.sampleRate)
+                            let ctcWords = decodeWordTimings(from: ctcFrames, chunkOffsetSeconds: chunkStartSec)
+                            alignedTokens = CohereTranscribeUtils.alignGeneratedWords(
+                                chunkResult.text,
+                                to: ctcWords,
+                                chunkStart: chunkStartSec,
+                                chunkEnd: chunkEndSec
+                            )
                         } else {
-                            let cutoff = allTokens.last?.endTime ?? chunkStartSec
-                            allTokens.append(contentsOf: chunkTokens.filter { $0.startTime >= cutoff - 0.04 })
+                            alignedTokens = nil
                         }
+                        chunkOutputs.append((text: chunkResult.text, tokens: alignedTokens))
                     }
                 }
             }
             onChunkProgress?(Double(chunk.endSample) / Double(max(samples.count, 1)))
         }
 
-        return CohereTranscriptionOutput(
-            text: CohereTranscribeUtils.mergeOverlappingTranscripts(chunkTexts),
-            tokens: allTokens
-        )
+        return CohereTranscribeUtils.mergeOverlappingTranscriptsWithTimings(chunkOutputs)
     }
 }

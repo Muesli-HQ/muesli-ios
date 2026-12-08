@@ -174,6 +174,104 @@ final class CohereTranscribeTests: XCTestCase {
         XCTAssertEqual(result, "cpu-result")
     }
 
+    func testAlignGeneratedWordsPreservesCleanTranscriptAndDropsDivergentCTC() throws {
+        // CTC raw predictions include fillers ("um", "uh") removed by `.clean` decoding.
+        let ctcWords: [TimedTranscriptToken] = [
+            TimedTranscriptToken(token: " um", startTime: 0.2, endTime: 0.5, confidence: 1),
+            TimedTranscriptToken(token: " hello", startTime: 0.6, endTime: 1.0, confidence: 1),
+            TimedTranscriptToken(token: " world", startTime: 1.1, endTime: 1.6, confidence: 1),
+            TimedTranscriptToken(token: " uh", startTime: 8.0, endTime: 8.3, confidence: 1),
+            TimedTranscriptToken(token: " thanks", startTime: 8.5, endTime: 9.0, confidence: 1),
+            TimedTranscriptToken(token: " everyone", startTime: 9.1, endTime: 9.8, confidence: 1),
+        ]
+        let generated = "Hello world. Thanks everyone."
+        let aligned = try XCTUnwrap(
+            CohereTranscribeUtils.alignGeneratedWords(generated, to: ctcWords, chunkStart: 0, chunkEnd: 12)
+        )
+        XCTAssertEqual(aligned.map(\.token), [" Hello", " world.", " Thanks", " everyone."])
+        XCTAssertEqual(aligned[0].startTime, 0.6, accuracy: 0.001)
+        XCTAssertEqual(aligned[2].startTime, 8.5, accuracy: 0.001)
+
+        let formatted = MeetingTranscriptFormatter.speakerTranscript(
+            transcription: DetailedTranscriptionResult(text: generated, duration: 12, tokens: aligned),
+            diarizationSegments: [
+                SpeakerDiarizationSegment(speakerID: "A", startTime: 0, endTime: 5, qualityScore: 1),
+                SpeakerDiarizationSegment(speakerID: "B", startTime: 7, endTime: 12, qualityScore: 1),
+            ],
+            meetingStart: Date(timeIntervalSince1970: 0)
+        )
+        XCTAssertTrue(formatted.contains("Speaker 1: Hello world."))
+        XCTAssertTrue(formatted.contains("Speaker 2: Thanks everyone."))
+        XCTAssertFalse(formatted.localizedCaseInsensitiveContains("um"))
+        XCTAssertFalse(formatted.localizedCaseInsensitiveContains("uh"))
+
+        // Divergent CTC predictions must fail closed to nil so wording is never altered.
+        XCTAssertNil(
+            CohereTranscribeUtils.alignGeneratedWords(
+                "Completely different recognized sentence",
+                to: ctcWords,
+                chunkStart: 0,
+                chunkEnd: 12
+            )
+        )
+    }
+
+    func testMergeOverlappingTranscriptsWithTimingsKeepsExactWordParity() {
+        let chunk1Words = ["We", "ship", "the", "new", "model", "Friday."]
+        let chunk1Tokens = chunk1Words.enumerated().map { idx, word in
+            TimedTranscriptToken(token: " " + word, startTime: Double(idx), endTime: Double(idx) + 0.8, confidence: 1)
+        }
+        let chunk2Words = ["the", "new", "model", "Friday", "and", "test", "it."]
+        let chunk2Tokens = chunk2Words.enumerated().map { idx, word in
+            TimedTranscriptToken(token: " " + word, startTime: Double(idx) + 2, endTime: Double(idx) + 2.8, confidence: 1)
+        }
+
+        let merged = CohereTranscribeUtils.mergeOverlappingTranscriptsWithTimings([
+            (text: chunk1Words.joined(separator: " "), tokens: chunk1Tokens),
+            (text: chunk2Words.joined(separator: " "), tokens: chunk2Tokens),
+        ])
+        XCTAssertEqual(merged.text, "We ship the new model Friday. and test it.")
+        XCTAssertEqual(
+            merged.tokens.map { $0.token.trimmingCharacters(in: .whitespaces) }.joined(separator: " "),
+            merged.text
+        )
+    }
+
+    func testGPUExecutionPolicyDrainsInFlightWorkAndBlocksSubsequentOps() {
+        let policy = MLXGPUExecutionPolicy(initialAllowsGPU: true)
+        let entered = DispatchSemaphore(value: 0)
+        let allowFinish = DispatchSemaphore(value: 0)
+        let synchronized = DispatchSemaphore(value: 0)
+        let drained = DispatchSemaphore(value: 0)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? policy.withGPUPermission(synchronizeOnExit: {
+                synchronized.signal()
+            }) {
+                entered.signal()
+                _ = allowFinish.wait(timeout: .now() + 2)
+            }
+        }
+
+        XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            policy.revokeGPUAndDrain(timeout: 2.0)
+            drained.signal()
+        }
+
+        // Drain must wait while the GPU op is still active.
+        XCTAssertEqual(drained.wait(timeout: .now() + 0.05), .timedOut)
+
+        allowFinish.signal()
+        XCTAssertEqual(drained.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(synchronized.wait(timeout: .now() + 0.1), .success)
+
+        XCTAssertThrowsError(try policy.withGPUPermission(synchronizeOnExit: {}) { 1 }) { error in
+            XCTAssertTrue(error is CohereGPUInterruptedError)
+        }
+    }
+
     func testCohereDownloadSpecsUsePinnedRevisionsAndAllRequiredAssets() throws {
         let standard = try XCTUnwrap(ModelDownloadSpec(model: .cohereTranscribe2))
         let nano = try XCTUnwrap(ModelDownloadSpec(model: .cohereTranscribe2Nano))

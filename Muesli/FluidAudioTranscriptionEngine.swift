@@ -3,7 +3,6 @@ import CoreML
 import Foundation
 @preconcurrency import FluidAudio
 import MLX
-import os
 import UIKit
 
 // FluidAudio's offline diarizer internally guards its mutable CoreML state but
@@ -492,7 +491,7 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             language: .defaultLanguage,
             mode: mode,
             wordTiming: true,
-            shouldUseGPU: { MLXGPUExecutionPolicy.shared.allowsGPU }
+            gpuPolicy: MLXGPUExecutionPolicy.shared
         ) { fraction in
             progress?(.init(fractionCompleted: fraction, message: "Transcribing"))
         }
@@ -817,29 +816,96 @@ struct SpeakerDiarizationSegment: Codable, Sendable, Equatable {
     let qualityScore: Float
 }
 
-/// Tracks whether Metal GPU submission is permitted by iOS app lifecycle state.
-/// Revokes permission immediately on `willResignActive` / `didEnterBackground`
-/// so in-flight MLX inference stops submitting GPU commands and falls back to CPU.
+/// Gates Metal GPU command submission against iOS app lifecycle transitions.
+/// Every GPU `eval` runs inside `withGPUPermission`, which atomically checks
+/// foreground state and tracks in-flight GPU work. `willResignActive` revokes new
+/// submissions immediately, and `didEnterBackground` waits for any in-flight GPU
+/// step to finish and synchronize before returning so Metal never runs in the background.
 final class MLXGPUExecutionPolicy: @unchecked Sendable {
     static let shared = MLXGPUExecutionPolicy()
 
-    private let state = OSAllocatedUnfairLock<Bool>(initialState: false)
+    private let condition = NSCondition()
+    private var isGPUAllowed = false
+    private var inFlightGPUOps = 0
     @MainActor private var isObserving = false
 
-    private init() {}
+    init(initialAllowsGPU: Bool = false) {
+        self.isGPUAllowed = initialAllowsGPU
+    }
 
     var allowsGPU: Bool {
         #if targetEnvironment(simulator)
         return false
         #else
-        return state.withLock { $0 }
+        condition.lock()
+        defer { condition.unlock() }
+        return isGPUAllowed
         #endif
+    }
+
+    /// Executes `body` only while foreground GPU work is permitted, keeping
+    /// `didEnterBackground` blocked until the GPU step finishes and synchronizes.
+    func withGPUPermission<T>(
+        synchronizeOnExit: () -> Void = {
+            Stream.gpu.synchronize()
+            MLX.Memory.clearCache()
+        },
+        _ body: () throws -> T
+    ) throws -> T {
+        condition.lock()
+        guard isGPUAllowed else {
+            condition.unlock()
+            throw CohereGPUInterruptedError()
+        }
+        inFlightGPUOps += 1
+        condition.unlock()
+
+        defer {
+            condition.lock()
+            let shouldDrain = !isGPUAllowed
+            condition.unlock()
+            if shouldDrain {
+                synchronizeOnExit()
+            }
+            condition.lock()
+            inFlightGPUOps -= 1
+            if inFlightGPUOps == 0 {
+                condition.broadcast()
+            }
+            condition.unlock()
+        }
+
+        return try body()
+    }
+
+    func revokeGPU() {
+        condition.lock()
+        isGPUAllowed = false
+        condition.unlock()
+    }
+
+    func revokeGPUAndDrain(timeout: TimeInterval = 2.0) {
+        condition.lock()
+        isGPUAllowed = false
+        let deadline = Date().addingTimeInterval(timeout)
+        while inFlightGPUOps > 0 {
+            if !condition.wait(until: deadline) {
+                break
+            }
+        }
+        condition.unlock()
+    }
+
+    func allowGPU() {
+        condition.lock()
+        isGPUAllowed = true
+        condition.unlock()
     }
 
     @MainActor
     func refreshAndObserve() {
         #if targetEnvironment(simulator)
-        state.withLock { $0 = false }
+        revokeGPU()
         #else
         if !isObserving {
             isObserving = true
@@ -849,25 +915,28 @@ final class MLXGPUExecutionPolicy: @unchecked Sendable {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.state.withLock { $0 = false }
+                self?.revokeGPU()
             }
             center.addObserver(
                 forName: UIApplication.didEnterBackgroundNotification,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.state.withLock { $0 = false }
+                self?.revokeGPUAndDrain()
             }
             center.addObserver(
                 forName: UIApplication.didBecomeActiveNotification,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.state.withLock { $0 = true }
+                self?.allowGPU()
             }
         }
-        let isActive = UIApplication.shared.applicationState == .active
-        state.withLock { $0 = isActive }
+        if UIApplication.shared.applicationState == .active {
+            allowGPU()
+        } else {
+            revokeGPU()
+        }
         #endif
     }
 }

@@ -4,6 +4,7 @@ import MLX
 import MLXLLM
 import MLXLMCommon
 import Tokenizers
+import os
 import UIKit
 
 /// Runs the Muesli cleanup fine-tune with MLX. The model loads on first use and
@@ -23,6 +24,12 @@ actor QwenCleanupEngine {
 
     private var container: ModelContainer?
     private var loadedFrom: URL?
+    /// A load that's still running, so prewarm and cleanup share it instead
+    /// of each loading the 800 MB model.
+    private var loading: (directory: URL, task: Task<ModelContainer, Error>)?
+    /// Bumped by `unload()`, so work that started before it doesn't put the
+    /// model back afterwards.
+    private var generation = 0
     /// The model's state after reading the fixed instructions that start
     /// every prompt, so each cleanup only processes the dictated text.
     private var prefix: PrefixCache?
@@ -31,6 +38,8 @@ actor QwenCleanupEngine {
     private let maxTokens = 1024
 
     func unload() {
+        generation += 1
+        loading = nil
         container = nil
         loadedFrom = nil
         prefix = nil
@@ -42,6 +51,10 @@ actor QwenCleanupEngine {
         let container = try await loadIfNeeded(directory)
         _ = try await prefixCache(container)
     }
+
+    /// Thrown when Muesli leaves the foreground, where iOS refuses GPU work
+    /// and MLX would stop the app.
+    struct LeftForeground: Error {}
 
     func clean(_ text: String, directory: URL) async throws -> Output {
         let start = Date()
@@ -69,6 +82,7 @@ actor QwenCleanupEngine {
             var tokens: [Int] = []
             var completion: GenerateCompletionInfo?
             for await event in stream {
+                guard CleanupForeground.isActive else { throw LeftForeground() }
                 switch event {
                 case .token(let id): tokens.append(id)
                 case .info(let info): completion = info
@@ -87,6 +101,8 @@ actor QwenCleanupEngine {
 
     private func prefixCache(_ container: ModelContainer) async throws -> PrefixCache {
         if let prefix { return prefix }
+        guard CleanupForeground.isActive else { throw LeftForeground() }
+        let started = generation
         let built = try await container.perform { context in
             let ids = context.tokenizer.encode(text: TranscriptCleanupPrompt.sharedPrefix, addSpecialTokens: false)
             let cache = try context.model.newCache(parameters: GenerateParameters())
@@ -94,20 +110,33 @@ actor QwenCleanupEngine {
             eval(cache)
             return PrefixCache(ids: ids, cache: cache)
         }
-        prefix = built
+        if generation == started { prefix = built }
         return built
     }
 
     private func loadIfNeeded(_ directory: URL) async throws -> ModelContainer {
         if let container, loadedFrom == directory { return container }
+        guard CleanupForeground.isActive else { throw LeftForeground() }
+        if let loading, loading.directory == directory {
+            return try await loading.task.value
+        }
         container = nil
         prefix = nil
-        let loaded = try await LLMModelFactory.shared.loadContainer(from: directory, using: CleanupTokenizerLoader())
-        await loaded.update { context in
-            context.configuration.extraEOSTokens.insert(TranscriptCleanupPrompt.stopToken)
+        let started = generation
+        let task = Task {
+            let loaded = try await LLMModelFactory.shared.loadContainer(from: directory, using: CleanupTokenizerLoader())
+            await loaded.update { context in
+                context.configuration.extraEOSTokens.insert(TranscriptCleanupPrompt.stopToken)
+            }
+            return loaded
         }
-        container = loaded
-        loadedFrom = directory
+        loading = (directory, task)
+        defer { if generation == started { loading = nil } }
+        let loaded = try await task.value
+        if generation == started {
+            container = loaded
+            loadedFrom = directory
+        }
         return loaded
     }
 }
@@ -164,7 +193,7 @@ enum TranscriptCleaner {
     /// Longest we hold back a transcript for cleanup before using it as is.
     static let timeout: Duration = .seconds(10)
 
-    private static var memoryWarningObserver: NSObjectProtocol?
+    private static var observers: [NSObjectProtocol] = []
 
     /// Returns the cleaned text, or nil when cleanup is off, the model isn't
     /// downloaded, Muesli isn't in the foreground, or cleanup failed, timed
@@ -179,11 +208,11 @@ enum TranscriptCleaner {
             return nil
         }
         // iOS doesn't allow GPU work in the background.
-        guard UIApplication.shared.applicationState == .active else {
+        observeAppState()
+        guard CleanupForeground.isActive else {
             KeyboardDiagnosticsLog.record("cleanup.qwen", ["source": source, "outcome": "background"])
             return nil
         }
-        observeMemoryWarnings()
         let directory = store.directory
         let start = ContinuousClock.now
         let work = Task.detached(priority: .userInitiated) {
@@ -198,7 +227,9 @@ enum TranscriptCleaner {
             KeyboardDiagnosticsLog.record("cleanup.qwen", [
                 "source": source,
                 "ms": String(Int(elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000)),
-                "outcome": error is CleanupTimeout ? "timeout" : "error:\(String(describing: error).prefix(60))",
+                "outcome": error is CleanupTimeout ? "timeout"
+                    : error is QwenCleanupEngine.LeftForeground ? "background"
+                    : "error:\(String(describing: error).prefix(60))",
             ])
             return nil
         }
@@ -217,22 +248,34 @@ enum TranscriptCleaner {
     /// still recording, so the real cleanup doesn't pay for either. Does
     /// nothing once they're ready.
     static func prewarm() {
-        guard TranscriptCleanupPreferences.isEnabled(), CleanupModelStore.shared.isReady,
-              UIApplication.shared.applicationState == .active else { return }
-        observeMemoryWarnings()
+        guard TranscriptCleanupPreferences.isEnabled(), CleanupModelStore.shared.isReady else { return }
+        observeAppState()
+        guard CleanupForeground.isActive else { return }
         let directory = CleanupModelStore.shared.directory
         Task.detached(priority: .utility) {
             try? await QwenCleanupEngine.shared.prepare(directory: directory)
         }
     }
 
-    private static func observeMemoryWarnings() {
-        guard memoryWarningObserver == nil else { return }
-        memoryWarningObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
-        ) { _ in
-            Task { await QwenCleanupEngine.shared.unload() }
-        }
+    /// Unloads the model on a memory warning, and keeps `CleanupForeground`
+    /// current so cleanup stops before Muesli loses the GPU.
+    private static func observeAppState() {
+        CleanupForeground.isActive = UIApplication.shared.applicationState == .active
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+                Task { await QwenCleanupEngine.shared.unload() }
+            },
+            // Resigning active comes before the background, while the GPU is
+            // still allowed, so work stops in time.
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+                CleanupForeground.isActive = false
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+                CleanupForeground.isActive = true
+            },
+        ]
     }
 
     private struct CleanupTimeout: Error {}
@@ -267,5 +310,16 @@ private final class CleanupRace<T: Sendable>: @unchecked Sendable {
             return self.continuation
         }
         continuation?.resume(with: result)
+    }
+}
+
+/// Whether Muesli is active, readable from any thread. Cleanup checks it
+/// before each GPU step.
+enum CleanupForeground {
+    private static let state = OSAllocatedUnfairLock(initialState: false)
+
+    static var isActive: Bool {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
     }
 }

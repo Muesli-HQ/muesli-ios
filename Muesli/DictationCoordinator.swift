@@ -4507,6 +4507,14 @@ final class DictationCoordinator {
         prewarmModelIfNeeded(reason: "recording_surface")
     }
 
+    /// Loads the cleanup model when the user comes back to Muesli during a
+    /// voice note, since it can't load while the app is in the background.
+    func prewarmCleanupIfRecordingVoiceNote() {
+        guard let activeSession, activeSession.kind == .quickDictation, activeSession.phase == .recording,
+              !isKeyboardHandoffActive else { return }
+        TranscriptCleaner.prewarm()
+    }
+
     func prewarmModelIfNeeded(reason: String) {
         guard !isRemovingTranscriptionModel else { return }
         #if DEBUG

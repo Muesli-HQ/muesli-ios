@@ -414,8 +414,8 @@ struct SettingsView: View {
                     .foregroundStyle(MuesliTheme.destructive)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !coordinator.canRemoveDownloadedModels, modelBeingRemoved == nil, !downloadedTranscriptionModels.isEmpty {
-                Text("Finish the current recording, transcription, or model download before removing a model.")
+            if !coordinator.canRemoveInactiveModels, modelBeingRemoved == nil, !downloadedTranscriptionModels.isEmpty {
+                Text("Finish the current recording or transcription before removing a model.")
                     .font(MuesliTheme.caption())
                     .foregroundStyle(MuesliTheme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -454,7 +454,7 @@ struct SettingsView: View {
             description: model.detail,
             languages: model.inputLanguages,
             languagesNote: model == .appleSpeech ? "Languages are provided by iOS." : nil,
-            credits: model.credits,
+            license: model.license,
             badge: badge,
             logo: { TranscriptionModelLogo(model: model, size: 40) },
             variantPicker: hasVariants ? { variantPicker(family, variants: variants, shown: model) } : nil,
@@ -562,7 +562,7 @@ struct SettingsView: View {
                             modelPendingRemoval = model
                             isModelRemovalConfirmationPresented = true
                         }
-                        .disabled(!coordinator.canRemoveDownloadedModels)
+                        .disabled(!coordinator.canRemoveDownloadedModel(model))
                         .accessibilityIdentifier("model.remove.\(model.rawValue)")
                     }
                 }

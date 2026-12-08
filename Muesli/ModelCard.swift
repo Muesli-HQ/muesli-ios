@@ -13,7 +13,7 @@ enum ModelCardBadge: Equatable {
 }
 
 /// One model in Settings, laid out like the Mac's model cards: logo, name and
-/// size, a one-line description, languages, credits, a status badge, then the
+/// size, a one-line description, languages, license, a status badge, then the
 /// card's own controls.
 struct ModelCard<Logo: View, Controls: View>: View {
     let title: String
@@ -21,7 +21,7 @@ struct ModelCard<Logo: View, Controls: View>: View {
     let description: String
     var languages: [String] = []
     var languagesNote: String?
-    var credits: String?
+    var license: String?
     var badge: ModelCardBadge?
     @ViewBuilder var logo: Logo
     /// A family card's Variant menu, a full-width row under the heading.
@@ -47,12 +47,10 @@ struct ModelCard<Logo: View, Controls: View>: View {
             }
             variantPicker?()
             languageList
-            if let credits {
-                Text(LocalizedStringKey(credits))
+            if let license {
+                Text("License: \(license)")
                     .font(MuesliTheme.caption())
                     .foregroundStyle(MuesliTheme.textTertiary)
-                    .tint(MuesliTheme.accent)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             controls
         }

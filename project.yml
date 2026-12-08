@@ -32,7 +32,7 @@ settings:
 packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
-    exactVersion: "0.17.3"
+    exactVersion: "0.18.5"
   TelemetryDeck:
     url: https://github.com/TelemetryDeck/SwiftSDK
     from: "2.12.0"
@@ -108,9 +108,11 @@ targets:
       - package: FluidAudio
       - package: TelemetryDeck
       - package: WhisperKit
-      # Transcript cleanup (Qwen 0.8B on MLX); app only, never the keyboard.
+      # Transcript cleanup (Qwen 0.8B) and Fluid Speech Pro on MLX; app only, never the keyboard.
       - package: MLXSwift
         product: MLX
+      - package: MLXSwift
+        product: MLXNN
       - package: MLXSwiftLM
         product: MLXLLM
       - package: MLXSwiftLM
@@ -156,9 +158,11 @@ targets:
       - package: FluidAudio
       - package: TelemetryDeck
       - package: WhisperKit
-      # Transcript cleanup (Qwen 0.8B on MLX); app only, never the keyboard.
+      # Transcript cleanup (Qwen 0.8B) and Fluid Speech Pro on MLX; app only, never the keyboard.
       - package: MLXSwift
         product: MLX
+      - package: MLXSwift
+        product: MLXNN
       - package: MLXSwiftLM
         product: MLXLLM
       - package: MLXSwiftLM

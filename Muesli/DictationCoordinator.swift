@@ -237,10 +237,18 @@ final class DictationCoordinator {
     var isTranscriptionModelReady: Bool { modelPreparation.isReady && !isRemovingTranscriptionModel }
 
     var isRemovingTranscriptionModel = false
-    var canRemoveDownloadedModels: Bool {
+    /// Whether `model` can be deleted now. Downloading or loading the active
+    /// model only blocks deleting that model, not the other downloaded ones.
+    func canRemoveDownloadedModel(_ model: LocalTranscriptionModel) -> Bool {
+        guard canRemoveInactiveModels else { return false }
+        guard model == selectedTranscriptionModel else { return true }
+        return !modelPreparation.isPreparing && !isModelPrewarmInProgress
+    }
+
+    /// Nothing is recording or transcribing, so a model that isn't active
+    /// can be deleted.
+    var canRemoveInactiveModels: Bool {
         !isRemovingTranscriptionModel
-            && !modelPreparation.isPreparing
-            && !isModelPrewarmInProgress
             && !isRecording
             && !hasMeetingRecordingInProgress
             && !isMeetingTranscribing
@@ -4370,7 +4378,7 @@ final class DictationCoordinator {
     }
 
     func removeDownloadedModel(_ model: LocalTranscriptionModel) async throws {
-        guard canRemoveDownloadedModels else {
+        guard canRemoveDownloadedModel(model) else {
             throw TranscriptionModelRemovalError.modelInUse
         }
 
@@ -4379,6 +4387,10 @@ final class DictationCoordinator {
             refreshDownloadedModels()
             isRemovingTranscriptionModel = false
             publishKeyboardModelCatalog()
+            // A model picked while this one was being deleted couldn't start
+            // preparing then. Does nothing if the active model is ready or
+            // preparing, or is the one just deleted.
+            automaticallyPrepareSelectedModelIfNeeded()
         }
 
         if selectedTranscriptionModel == model {
@@ -4388,6 +4400,9 @@ final class DictationCoordinator {
             modelPrewarmTask = nil
             await engine.unloadModel(model)
         }
+        // A model that isn't active is left to the engine, which replaces it
+        // when it loads the active one. Unloading it here could cancel the
+        // active model's preparation.
 
         try await Task.detached(priority: .userInitiated) {
             try ModelBackgroundDownloadService.removeDownloadedModel(model)

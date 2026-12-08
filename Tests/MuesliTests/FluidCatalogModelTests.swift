@@ -73,10 +73,11 @@ final class FluidCatalogModelTests: XCTestCase {
     }
 
     func testCanaryUsesThePhonesLanguageOrEnglish() {
-        XCTAssertEqual(FluidAudioTranscriptionEngine.canaryLanguage(for: Locale(identifier: "de_DE")), .german)
-        XCTAssertEqual(FluidAudioTranscriptionEngine.canaryLanguage(for: Locale(identifier: "pt_BR")), .portuguese)
-        XCTAssertEqual(FluidAudioTranscriptionEngine.canaryLanguage(for: Locale(identifier: "ja_JP")), .english)
-        XCTAssertEqual(FluidAudioTranscriptionEngine.canaryLanguage(for: Locale(identifier: "en_IN")), .english)
+        XCTAssertEqual(FluidAudioTranscriptionEngine.canaryLanguage(preferredLanguages: ["de-DE", "en-US"]), .german)
+        XCTAssertEqual(FluidAudioTranscriptionEngine.canaryLanguage(preferredLanguages: ["pt-BR"]), .portuguese)
+        XCTAssertEqual(FluidAudioTranscriptionEngine.canaryLanguage(preferredLanguages: ["ja-JP", "de-DE"]), .english)
+        XCTAssertEqual(FluidAudioTranscriptionEngine.canaryLanguage(preferredLanguages: ["en-IN"]), .english)
+        XCTAssertEqual(FluidAudioTranscriptionEngine.canaryLanguage(preferredLanguages: []), .english)
     }
 
     func testWindowSeamsDropRepeatedWords() {

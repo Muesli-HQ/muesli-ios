@@ -433,10 +433,14 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         return manager
     }
 
-    /// Canary transcribes in one language: the iPhone's, if Canary has it,
-    /// otherwise English. Translation isn't offered on iOS yet.
-    static func canaryLanguage(for locale: Locale = .current) -> CanaryLanguage {
-        locale.language.languageCode.flatMap { CanaryLanguage(rawValue: $0.identifier) } ?? .english
+    /// Canary transcribes in one language: the phone's preferred language, if
+    /// Canary has it, otherwise English. `Locale.current` would always be
+    /// English, because the app is only localized in English. Translation
+    /// isn't offered on iOS yet.
+    static func canaryLanguage(preferredLanguages: [String] = Locale.preferredLanguages) -> CanaryLanguage {
+        preferredLanguages.first
+            .flatMap { Locale.Language(identifier: $0).languageCode }
+            .flatMap { CanaryLanguage(rawValue: $0.identifier) } ?? .english
     }
 
     private func loadedCanaryManager(progress: (@Sendable (Double, String?) -> Void)?) async throws -> CanaryManager {
@@ -512,25 +516,27 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             progress?(.init(fractionCompleted: fraction, message: message))
         }
         progress?(.init(fractionCompleted: 0, message: "Transcribing"))
-        let text = try Stream.withNewDefaultStream(device: onCPU ? .cpu : .gpu) {
-            let window = 16_000 * 60
-            let hop = window - 16_000 * 2
-            var parts: [String] = []
-            var previous = ""
-            var start = 0
-            repeat {
-                try Task.checkCancellation()
-                let end = min(start + window, samples.count)
-                let next = try model.transcribe(samples: Array(samples[start..<end]))
-                let addition = Self.removingOverlap(previous: previous, next: next)
-                if !addition.isEmpty { parts.append(addition) }
-                previous = String(next.suffix(400))
-                progress?(.init(fractionCompleted: Double(end) / Double(max(samples.count, 1)), message: "Transcribing"))
-                if end == samples.count { break }
-                start += hop
-            } while true
-            return parts.joined(separator: " ")
-        }
+        let window = 16_000 * 60
+        let hop = window - 16_000 * 2
+        var parts: [String] = []
+        var previous = ""
+        var start = 0
+        repeat {
+            try Task.checkCancellation()
+            let end = min(start + window, samples.count)
+            // Checked per window: if Muesli leaves the foreground, the rest
+            // runs on the CPU, since iOS blocks GPU work in the background.
+            let next = try Stream.withNewDefaultStream(device: GPUForeground.isActive ? .gpu : .cpu) {
+                try model.transcribe(samples: Array(samples[start..<end]))
+            }
+            let addition = Self.removingOverlap(previous: previous, next: next)
+            if !addition.isEmpty { parts.append(addition) }
+            previous = String(next.suffix(400))
+            progress?(.init(fractionCompleted: Double(end) / Double(max(samples.count, 1)), message: "Transcribing"))
+            if end == samples.count { break }
+            start += hop
+        } while true
+        let text = parts.joined(separator: " ")
         MLX.Memory.clearCache()
         return DetailedTranscriptionResult(
             text: text.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -555,8 +561,11 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         return next
     }
 
+    /// Also starts keeping `GPUForeground` current, which the window loop
+    /// reads before each window.
     @MainActor private static func isInBackground() -> Bool {
-        UIApplication.shared.applicationState != .active
+        GPUForeground.startObserving()
+        return !GPUForeground.isActive
     }
 
     // Redux avoids its unsupported 2-bit ANE path, as on macOS. Phonon uses

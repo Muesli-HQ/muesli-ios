@@ -68,7 +68,7 @@ final class FluidCatalogModelTests: XCTestCase {
         XCTAssertEqual(LocalTranscriptionModel.fluidSpeechPro.inputLanguages.count, 25)
         XCTAssertEqual(LocalTranscriptionModel.canary1bV2.inputLanguages.count, 25)
         for model in catalog {
-            XCTAssertNotNil(model.credits, model.rawValue)
+            XCTAssertNotNil(model.license, model.rawValue)
         }
     }
 

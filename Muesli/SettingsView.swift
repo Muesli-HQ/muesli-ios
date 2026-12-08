@@ -454,7 +454,7 @@ struct SettingsView: View {
             description: model.detail,
             languages: model.inputLanguages,
             languagesNote: model == .appleSpeech ? "Languages are provided by iOS." : nil,
-            credits: model.credits,
+            license: model.license,
             badge: badge,
             logo: { TranscriptionModelLogo(model: model, size: 40) },
             variantPicker: hasVariants ? { variantPicker(family, variants: variants, shown: model) } : nil,

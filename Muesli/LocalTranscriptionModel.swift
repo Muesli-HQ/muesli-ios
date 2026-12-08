@@ -152,22 +152,13 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
     }
 
     /// Who made the model and its license, as Markdown links.
-    var credits: String? {
+    /// The model's license, shown on its card. Who made it is credited in
+    /// Settings → About.
+    var license: String? {
         switch self {
-        case .parakeetRedux:
-            "[Moondream](https://huggingface.co/moondream/parakeet-redux) · [Core ML by FluidInference](https://huggingface.co/FluidInference/parakeet-redux-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
-        case .phonon25:
-            "[Fermion Research](https://huggingface.co/FermionResearch/Phonon-2.5) · [Core ML conversion](https://huggingface.co/Muesli-HQ/phonon-2.5-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
-        case .fluidSpeechPro:
-            "[Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-mlx), built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
-        case .canary1bV2:
-            "[NVIDIA Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2) · [Core ML by FluidInference](https://huggingface.co/FluidInference/canary-1b-v2-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
-        case .nemotronUnified:
-            "[NVIDIA Nemotron Labs Unified ASR](https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b) · [Core ML by FluidInference](https://huggingface.co/FluidInference/nemotron-labs-unified-asr-0.6b-coreml) · OpenMDW 1.1"
-        case .barkClean:
-            "[Conway Research](https://huggingface.co/LoyalAI) · [Core ML by Fluid Inference](https://huggingface.co/FluidInference/bark-3.0-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)"
-        default:
-            nil
+        case .parakeetRedux, .phonon25, .fluidSpeechPro, .canary1bV2, .barkClean: "CC BY 4.0"
+        case .nemotronUnified: "OpenMDW 1.1"
+        default: nil
         }
     }
 

@@ -69,7 +69,7 @@ final class CohereTranscribeTests: XCTestCase {
                 "I think the price changed. We should ship today.",
                 "I think the team is ready. We should ship today and celebrate.",
             ]),
-            "I think the price changed. We should ship today. I think the team is ready. and celebrate."
+            "I think the price changed. I think the team is ready. We should ship today. and celebrate."
         )
     }
 
@@ -258,12 +258,34 @@ final class CohereTranscribeTests: XCTestCase {
             TimedTranscriptToken(token: " ship", startTime: 33.0, endTime: 33.4, confidence: 1),
             TimedTranscriptToken(token: " today.", startTime: 33.5, endTime: 33.9, confidence: 1),
         ]
+        // Words recovered before the overlap keep their spoken order and their timings.
         let outOfOrder = CohereTranscribeUtils.mergeOverlappingTranscriptsWithTimings([
             (text: "We should ship today.", tokens: prevTokens),
             (text: "New item. We should ship today.", tokens: nextTokens),
         ])
-        XCTAssertEqual(outOfOrder.text, "We should ship today. New item.")
-        XCTAssertTrue(outOfOrder.tokens.isEmpty)
+        XCTAssertEqual(outOfOrder.text, "New item. We should ship today.")
+        XCTAssertEqual(outOfOrder.tokens.map(\.token), [" New", " item.", " We", " should", " ship", " today."])
+        XCTAssertEqual(outOfOrder.tokens.map(\.startTime), [30.5, 31.0, 32.0, 32.5, 33.0, 33.5])
+    }
+
+    func testMergeOverlappingTranscriptsKeepsRepetitionOutsideSharedWindow() {
+        let prevTokens = ["We", "should", "ship", "today."].enumerated().map { idx, word in
+            TimedTranscriptToken(token: " " + word, startTime: 25.0 + Double(idx) * 0.5, endTime: 25.4 + Double(idx) * 0.5, confidence: 1)
+        }
+        let nextTokens = [
+            TimedTranscriptToken(token: " Okay", startTime: 39.0, endTime: 39.4, confidence: 1),
+            TimedTranscriptToken(token: " then.", startTime: 39.5, endTime: 39.9, confidence: 1),
+            TimedTranscriptToken(token: " We", startTime: 40.0, endTime: 40.4, confidence: 1),
+            TimedTranscriptToken(token: " should", startTime: 40.5, endTime: 40.9, confidence: 1),
+            TimedTranscriptToken(token: " ship", startTime: 41.0, endTime: 41.4, confidence: 1),
+            TimedTranscriptToken(token: " today.", startTime: 41.5, endTime: 41.9, confidence: 1),
+        ]
+        let merged = CohereTranscribeUtils.mergeOverlappingTranscriptsWithTimings([
+            (text: "We should ship today.", tokens: prevTokens),
+            (text: "Okay then. We should ship today.", tokens: nextTokens),
+        ])
+        XCTAssertEqual(merged.text, "We should ship today. Okay then. We should ship today.")
+        XCTAssertEqual(merged.tokens.count, 10)
     }
 
     func testGPUExecutionPolicyDrainsInFlightWorkAndBlocksSubsequentOps() {
@@ -290,6 +312,19 @@ final class CohereTranscribeTests: XCTestCase {
             policy.revokeGPUAndDrain()
             drained.signal()
         }
+
+        // Wait for an observable revocation instead of assuming a fixed sleep scheduled
+        // the drain worker. A revoked permit throws before incrementing in-flight work.
+        var revoked = false
+        let revokeDeadline = Date().addingTimeInterval(2)
+        while Date() < revokeDeadline {
+            if (try? policy.withGPUPermission(synchronizeOnExit: {}) { true }) == nil {
+                revoked = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        XCTAssertTrue(revoked, "GPU admission was not revoked before the body was released")
 
         // Drain must wait while the GPU op body is still running.
         XCTAssertEqual(drained.wait(timeout: .now() + 0.05), .timedOut)

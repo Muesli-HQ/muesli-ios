@@ -13,6 +13,10 @@ struct CohereTranscriptionOutput: Sendable, Equatable {
 struct CohereGPUInterruptedError: Error {}
 
 enum CohereTranscribeUtils {
+    /// Allowance for encoder-frame quantization when deciding whether a repeated phrase
+    /// falls inside the chunks' shared audio window.
+    private static let overlapTimingTolerance: TimeInterval = 0.5
+
     private static func isUnspacedScriptScalar(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
         case 0x3040...0x30FF, // Hiragana & Katakana
@@ -139,8 +143,15 @@ enum CohereTranscribeUtils {
                     }
                     let postOverlap = String(next[afterMatch...])
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    var result = merged
-                    result = appendTranscriptPiece(result, preAnchor)
+                    // Text before the matched run was spoken before the overlap, so it
+                    // must be spliced in ahead of it rather than appended after it.
+                    let anchorIndex = tail[tailStart].index
+                    let prefix = String(merged[..<anchorIndex])
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let overlap = String(merged[anchorIndex...])
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    var result = appendTranscriptPiece(prefix, preAnchor)
+                    result = appendTranscriptPiece(result, overlap)
                     result = appendTranscriptPiece(result, postOverlap)
                     return result
                 }
@@ -218,10 +229,14 @@ enum CohereTranscribeUtils {
             let tail = Array(prevTokens.suffix(40))
             let head = Array(nextNormTokens.prefix(40))
 
+            let previousChunkEnd = (timingsValid && chunkTokens != nil) ? mergedTokens.last?.endTime : nil
+
             var bestHeadStart = -1
             var bestHeadEnd = 0
+            var bestTailStart = 0
 
-            if tail.count >= 3 && head.count >= 3 {
+            let spacedMergeAllowed = !containsUnspacedScript(merged) && !containsUnspacedScript(nextChunk)
+            if spacedMergeAllowed, tail.count >= 3, head.count >= 3 {
                 let maxLen = min(tail.count, head.count)
                 for len in stride(from: maxLen, through: 3, by: -1) {
                     let tailStart = tail.count - len
@@ -232,38 +247,55 @@ enum CohereTranscribeUtils {
                             matches = false
                             break
                         }
-                        if matches {
-                            foundHeadStart = headStart
-                            break
+                        guard matches else { continue }
+                        // A repeated phrase spoken after the previous chunk's audio ends
+                        // is new speech, not overlap, so it must be kept.
+                        if let chunkTokens, let previousChunkEnd {
+                            let matchedStart = chunkTokens[head[headStart].index].startTime
+                            guard matchedStart <= previousChunkEnd + overlapTimingTolerance else { continue }
                         }
+                        foundHeadStart = headStart
+                        break
                     }
                     if let foundHeadStart {
                         bestHeadStart = foundHeadStart
                         bestHeadEnd = foundHeadStart + len
+                        bestTailStart = tailStart
                         break
                     }
                 }
             }
 
             if bestHeadStart >= 0 {
-                let dropStartWordIndex = head[bestHeadStart].index
+                let anchorWordIndex = head[bestHeadStart].index
                 let dropEndWordIndex = head[bestHeadEnd - 1].index + 1
-                let preAnchor = nextWords[..<dropStartWordIndex].joined(separator: " ")
+                let prevAnchorWordIndex = prevTokens[bestTailStart].index
+
+                let preAnchor = nextWords[..<anchorWordIndex].joined(separator: " ")
                 let postOverlap = nextWords[dropEndWordIndex...].joined(separator: " ")
-                let newContent = [preAnchor, postOverlap].filter { !$0.isEmpty }.joined(separator: " ")
-                if !newContent.isEmpty {
-                    let joinedUnspaced = isUnspacedBoundary(merged, newContent)
-                    merged = appendTranscriptPiece(merged, newContent)
-                    if timingsValid, !joinedUnspaced, let chunkTokens {
-                        let surviving = Array(chunkTokens[..<dropStartWordIndex]) + Array(chunkTokens[dropEndWordIndex...])
-                        if mergedTokens.last.map({ last in surviving.first.map { $0.startTime >= last.startTime } ?? true }) ?? true {
-                            mergedTokens.append(contentsOf: surviving)
-                        } else {
-                            timingsValid = false
-                        }
+
+                // Words before the matched run were spoken before the overlap, so splice
+                // them in ahead of it instead of appending them after it.
+                let prefix = prevWords[..<prevAnchorWordIndex].joined(separator: " ")
+                let overlap = prevWords[prevAnchorWordIndex...].joined(separator: " ")
+                var spliced = appendTranscriptPiece(prefix, preAnchor)
+                spliced = appendTranscriptPiece(spliced, overlap)
+                merged = appendTranscriptPiece(spliced, postOverlap)
+
+                if timingsValid, let chunkTokens, mergedTokens.count == prevWords.count {
+                    let preTokens = Array(chunkTokens[..<anchorWordIndex])
+                    let postTokens = Array(chunkTokens[dropEndWordIndex...])
+                    let newTokens = Array(mergedTokens[..<prevAnchorWordIndex])
+                        + preTokens
+                        + Array(mergedTokens[prevAnchorWordIndex...])
+                        + postTokens
+                    if zip(newTokens, newTokens.dropFirst()).allSatisfy({ $0.startTime <= $1.startTime }) {
+                        mergedTokens = newTokens
                     } else {
                         timingsValid = false
                     }
+                } else {
+                    timingsValid = false
                 }
             } else if (containsUnspacedScript(String(merged.suffix(80))) || containsUnspacedScript(String(nextChunk.prefix(80)))),
                       let unspacedMerged = mergeUnspacedOverlap(merged: merged, next: nextChunk) {
@@ -1149,7 +1181,14 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         return cross
     }
 
-    private func decodeStep(_ ids: [Int32], offset: Int, cross: [KV], cache: [KV]?) -> (MLXArray, [KV]) {
+    private func decodeStep(
+        _ ids: [Int32],
+        offset: Int,
+        cross: [KV],
+        cache: [KV]?,
+        usingGPU: Bool,
+        gpuPolicy: MLXGPUExecutionPolicy?
+    ) throws -> (token: Int32, cache: [KV]) {
         let dc = meta.decoder
         let heads = dc.num_attention_heads
         let kvHeads = dc.num_key_value_heads
@@ -1163,41 +1202,56 @@ final class CohereV2MLXEngine: @unchecked Sendable {
         var nextCache: [KV] = []
         nextCache.reserveCapacity(dc.num_hidden_layers)
 
-        for i in 0..<dc.num_hidden_layers {
-            let p = "dec.layers.\(i)"
+        // Admit one decoder layer per GPU permit, matching the encoder, so a background
+        // transition waits for a single layer instead of the whole eight-layer step.
+        let evalStride = usingGPU ? 1 : 8
+        var layerStart = 0
+        while layerStart < dc.num_hidden_layers {
+            try Task.checkCancellation()
+            let layerEnd = min(layerStart + evalStride, dc.num_hidden_layers)
+            try runGPUOrCPU(usingGPU: usingGPU, gpuPolicy: gpuPolicy) {
+                for i in layerStart..<layerEnd {
+                    let p = "dec.layers.\(i)"
 
-            let ns = rmsNorm(x, p + ".self_norm", eps: eps)
-            var q = rmsNorm(linear(ns, p + ".self_attn.q_proj").reshaped(1, seqLen, heads, headDim), p + ".self_attn.q_norm", eps: eps).transposed(0, 2, 1, 3)
-            var k = rmsNorm(linear(ns, p + ".self_attn.k_proj").reshaped(1, seqLen, kvHeads, headDim), p + ".self_attn.k_norm", eps: eps).transposed(0, 2, 1, 3)
-            var v = linear(ns, p + ".self_attn.v_proj").reshaped(1, seqLen, kvHeads, headDim).transposed(0, 2, 1, 3)
-            q = MLXFast.RoPE(q, dimensions: headDim, traditional: false, base: dc.rope_theta, scale: 1.0, offset: offset)
-            k = MLXFast.RoPE(k, dimensions: headDim, traditional: false, base: dc.rope_theta, scale: 1.0, offset: offset)
-            if let cache {
-                k = concatenated([cache[i].0, k], axis: 2)
-                v = concatenated([cache[i].1, v], axis: 2)
+                    let ns = rmsNorm(x, p + ".self_norm", eps: eps)
+                    var q = rmsNorm(linear(ns, p + ".self_attn.q_proj").reshaped(1, seqLen, heads, headDim), p + ".self_attn.q_norm", eps: eps).transposed(0, 2, 1, 3)
+                    var k = rmsNorm(linear(ns, p + ".self_attn.k_proj").reshaped(1, seqLen, kvHeads, headDim), p + ".self_attn.k_norm", eps: eps).transposed(0, 2, 1, 3)
+                    var v = linear(ns, p + ".self_attn.v_proj").reshaped(1, seqLen, kvHeads, headDim).transposed(0, 2, 1, 3)
+                    q = MLXFast.RoPE(q, dimensions: headDim, traditional: false, base: dc.rope_theta, scale: 1.0, offset: offset)
+                    k = MLXFast.RoPE(k, dimensions: headDim, traditional: false, base: dc.rope_theta, scale: 1.0, offset: offset)
+                    if let cache {
+                        k = concatenated([cache[i].0, k], axis: 2)
+                        v = concatenated([cache[i].1, v], axis: 2)
+                    }
+                    nextCache.append((k, v))
+                    let sa = MLXFast.scaledDotProductAttention(
+                        queries: q, keys: k, values: v, scale: scale,
+                        mask: seqLen > 1 ? .causal : .none
+                    )
+                    .transposed(0, 2, 1, 3).reshaped(1, seqLen, dc.hidden_size)
+                    x = x + linear(sa, p + ".self_attn.o_proj")
+
+                    let nc = rmsNorm(x, p + ".cross_norm", eps: eps)
+                    let cq = rmsNorm(linear(nc, p + ".cross_attn.q_proj").reshaped(1, seqLen, heads, headDim), p + ".cross_attn.q_norm", eps: eps).transposed(0, 2, 1, 3)
+                    let ca = MLXFast.scaledDotProductAttention(queries: cq, keys: cross[i].0, values: cross[i].1, scale: scale, mask: .none)
+                        .transposed(0, 2, 1, 3).reshaped(1, seqLen, dc.hidden_size)
+                    x = x + linear(ca, p + ".cross_attn.o_proj")
+
+                    let nf = rmsNorm(x, p + ".ffn_norm", eps: eps)
+                    let ff = linear(silu(linear(nf, p + ".ffn.gate_proj")) * linear(nf, p + ".ffn.up_proj"), p + ".ffn.down_proj")
+                    x = x + ff
+                }
+                if usingGPU { eval(x) }
             }
-            nextCache.append((k, v))
-            let sa = MLXFast.scaledDotProductAttention(
-                queries: q, keys: k, values: v, scale: scale,
-                mask: seqLen > 1 ? .causal : .none
-            )
-            .transposed(0, 2, 1, 3).reshaped(1, seqLen, dc.hidden_size)
-            x = x + linear(sa, p + ".self_attn.o_proj")
-
-            let nc = rmsNorm(x, p + ".cross_norm", eps: eps)
-            let cq = rmsNorm(linear(nc, p + ".cross_attn.q_proj").reshaped(1, seqLen, heads, headDim), p + ".cross_attn.q_norm", eps: eps).transposed(0, 2, 1, 3)
-            let ca = MLXFast.scaledDotProductAttention(queries: cq, keys: cross[i].0, values: cross[i].1, scale: scale, mask: .none)
-                .transposed(0, 2, 1, 3).reshaped(1, seqLen, dc.hidden_size)
-            x = x + linear(ca, p + ".cross_attn.o_proj")
-
-            let nf = rmsNorm(x, p + ".ffn_norm", eps: eps)
-            let ff = linear(silu(linear(nf, p + ".ffn.gate_proj")) * linear(nf, p + ".ffn.up_proj"), p + ".ffn.down_proj")
-            x = x + ff
+            layerStart = layerEnd
         }
 
-        let lastHidden = rmsNorm(x[0..., (seqLen - 1)..<seqLen, 0...], "dec.final_norm", eps: eps)
-        let logits = matmul(lastHidden, embed.T).squeezed(axes: [0, 1])
-        return (logits, nextCache)
+        return try runGPUOrCPU(usingGPU: usingGPU, gpuPolicy: gpuPolicy) {
+            let lastHidden = rmsNorm(x[0..., (seqLen - 1)..<seqLen, 0...], "dec.final_norm", eps: eps)
+            let logits = matmul(lastHidden, embed.T).squeezed(axes: [0, 1])
+            if usingGPU { eval(logits) }
+            return (argMax(logits, axis: -1).item(Int32.self), nextCache)
+        }
     }
 
     private static func isSilentChunk(_ slice: ArraySlice<Float>, thresholdRMS: Float = 1e-4) -> Bool {
@@ -1267,14 +1321,10 @@ final class CohereV2MLXEngine: @unchecked Sendable {
                                 gpuPolicy: gpuPolicy
                             )
 
-                            var (nextTok, cache): (Int32, [KV]) = try runGPUOrCPU(
-                                usingGPU: useGPU,
-                                gpuPolicy: gpuPolicy
-                            ) {
-                                let step = decodeStep(prompt, offset: 0, cross: cross, cache: nil)
-                                let tok = argMax(step.0, axis: -1).item(Int32.self)
-                                return (tok, step.1)
-                            }
+                            var (nextTok, cache) = try decodeStep(
+                                prompt, offset: 0, cross: cross, cache: nil,
+                                usingGPU: useGPU, gpuPolicy: gpuPolicy
+                            )
                             var offset = prompt.count
                             var generated: [Int32] = []
                             while nextTok != eos && generated.count < CohereTranscribeConfig.maxSeqLen {
@@ -1283,14 +1333,10 @@ final class CohereV2MLXEngine: @unchecked Sendable {
                                 let stepToken = nextTok
                                 let stepOffset = offset
                                 let currentCache = cache
-                                let next: (Int32, [KV]) = try runGPUOrCPU(
-                                    usingGPU: useGPU,
-                                    gpuPolicy: gpuPolicy
-                                ) {
-                                    let step = decodeStep([stepToken], offset: stepOffset, cross: cross, cache: currentCache)
-                                    let tok = argMax(step.0, axis: -1).item(Int32.self)
-                                    return (tok, step.1)
-                                }
+                                let next = try decodeStep(
+                                    [stepToken], offset: stepOffset, cross: cross, cache: currentCache,
+                                    usingGPU: useGPU, gpuPolicy: gpuPolicy
+                                )
                                 nextTok = next.0
                                 cache = next.1
                                 offset += 1

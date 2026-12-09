@@ -38,9 +38,9 @@ final class CohereNanoModelTests: XCTestCase {
         XCTAssertNil(model.asrVersion)
     }
 
-    func testCohereAndNemotronUnifiedLeadTheModelList() {
-        XCTAssertEqual(Array(LocalTranscriptionModelFamily.allCases.prefix(3)), [.cohere, .nemotron, .parakeet])
-        XCTAssertEqual(LocalTranscriptionModelFamily.nemotron.models.first, .nemotronUnified)
+    func testCohereAndParakeetUnifiedLeadTheModelList() {
+        XCTAssertEqual(Array(LocalTranscriptionModelFamily.allCases.prefix(3)), [.cohere, .parakeet, .phonon])
+        XCTAssertEqual(LocalTranscriptionModelFamily.parakeet.models.first, .parakeetUnified)
     }
 
     func testOverlappingChunksDropRepeatedWords() {

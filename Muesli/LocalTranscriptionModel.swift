@@ -5,19 +5,19 @@ import WhisperKit
 
 enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Sendable {
     case appleSpeech = "apple-speech"
+    case parakeetUnified = "parakeet-unified"
     case parakeetTdtCtc110m = "parakeet-tdt-ctc-110m"
     case parakeetRealtimeEou120m = "parakeet-realtime-eou-120m"
     case parakeetV3 = "parakeet-v3"
     case parakeetRedux = "parakeet-redux"
     case phonon25 = "phonon-2.5"
-    case parakeetUnified = "parakeet-unified"
+    case nemotron35 = "nemotron-3.5"
     case whisperTinyEnglish = "whisper-tiny-en"
     case whisperSmallEnglish = "whisper-small-en"
     case whisperMediumEnglish = "whisper-medium-en"
     case whisperLargeTurbo = "whisper-large-turbo"
     case barkClean = "bark-3.0-clean"
     case nemotronUnified = "nemotron-unified"
-    case nemotron35 = "nemotron-3.5"
     case canary1bV2 = "canary-1b-v2"
     case fluidSpeechPro = "fluid-speech-pro"
     case cohereNano = "cohere-transcribe-nano"
@@ -353,9 +353,9 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
 
 enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
     case cohere
-    case nemotron
     case parakeet
     case phonon
+    case nemotron
     case fluidVoice
     case bark
     case whisper

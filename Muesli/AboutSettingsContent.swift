@@ -245,6 +245,54 @@ struct OpenSourceLibrary: Identifiable, Equatable {
             url: URL(string: "https://huggingface.co/Qwen/Qwen3.5-0.8B")!
         ),
         OpenSourceLibrary(
+            id: "parakeet-redux",
+            name: "Parakeet Redux",
+            license: "CC BY 4.0",
+            detail: "Speech model by Moondream, converted to Core ML by FluidInference.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/moondream/parakeet-redux")!
+        ),
+        OpenSourceLibrary(
+            id: "phonon-25",
+            name: "Phonon 2.5",
+            license: "CC BY 4.0",
+            detail: "Speech model by Fermion Research, converted to Core ML by Muesli.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/FermionResearch/Phonon-2.5")!
+        ),
+        OpenSourceLibrary(
+            id: "nemotron-unified",
+            name: "NVIDIA Nemotron Labs Unified ASR",
+            license: "OpenMDW 1.1",
+            detail: "Speech model by NVIDIA, converted to Core ML by FluidInference.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b")!
+        ),
+        OpenSourceLibrary(
+            id: "fluid-speech-pro",
+            name: "Fluid Speech Pro",
+            license: "CC BY 4.0",
+            detail: "Speech model by FluidVoice, built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-mlx")!
+        ),
+        OpenSourceLibrary(
+            id: "bark-3-clean",
+            name: "Bark 3.0 Clean",
+            license: "CC BY 4.0",
+            detail: "Speech model by Conway Research, converted to Core ML by FluidInference.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/FluidInference/bark-3.0-coreml")!
+        ),
+        OpenSourceLibrary(
+            id: "canary-1b-v2",
+            name: "NVIDIA Canary 1B v2",
+            license: "CC BY 4.0",
+            detail: "Speech model by NVIDIA, converted to Core ML by FluidInference.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/nvidia/canary-1b-v2")!
+        ),
+        OpenSourceLibrary(
             id: "cohere-transcribe-2",
             name: "Cohere Transcribe 2",
             license: "Apache 2.0",

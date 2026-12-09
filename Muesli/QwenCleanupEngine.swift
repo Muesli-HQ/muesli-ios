@@ -82,7 +82,7 @@ actor QwenCleanupEngine {
             var tokens: [Int] = []
             var completion: GenerateCompletionInfo?
             for await event in stream {
-                guard CleanupForeground.isActive else { throw LeftForeground() }
+                guard GPUForeground.isActive else { throw LeftForeground() }
                 switch event {
                 case .token(let id): tokens.append(id)
                 case .info(let info): completion = info
@@ -101,7 +101,7 @@ actor QwenCleanupEngine {
 
     private func prefixCache(_ container: ModelContainer) async throws -> PrefixCache {
         if let prefix { return prefix }
-        guard CleanupForeground.isActive else { throw LeftForeground() }
+        guard GPUForeground.isActive else { throw LeftForeground() }
         let started = generation
         let built = try await container.perform { context in
             let ids = context.tokenizer.encode(text: TranscriptCleanupPrompt.sharedPrefix, addSpecialTokens: false)
@@ -116,7 +116,7 @@ actor QwenCleanupEngine {
 
     private func loadIfNeeded(_ directory: URL) async throws -> ModelContainer {
         if let container, loadedFrom == directory { return container }
-        guard CleanupForeground.isActive else { throw LeftForeground() }
+        guard GPUForeground.isActive else { throw LeftForeground() }
         if let loading, loading.directory == directory {
             return try await loading.task.value
         }
@@ -209,7 +209,7 @@ enum TranscriptCleaner {
         }
         // iOS doesn't allow GPU work in the background.
         observeAppState()
-        guard CleanupForeground.isActive else {
+        guard GPUForeground.isActive else {
             KeyboardDiagnosticsLog.record("cleanup.qwen", ["source": source, "outcome": "background"])
             return nil
         }
@@ -250,30 +250,23 @@ enum TranscriptCleaner {
     static func prewarm() {
         guard TranscriptCleanupPreferences.isEnabled(), CleanupModelStore.shared.isReady else { return }
         observeAppState()
-        guard CleanupForeground.isActive else { return }
+        guard GPUForeground.isActive else { return }
         let directory = CleanupModelStore.shared.directory
         Task.detached(priority: .utility) {
             try? await QwenCleanupEngine.shared.prepare(directory: directory)
         }
     }
 
-    /// Unloads the model on a memory warning, and keeps `CleanupForeground`
+    /// Unloads the model on a memory warning, and keeps `GPUForeground`
     /// current so cleanup stops before Muesli loses the GPU.
     private static func observeAppState() {
-        CleanupForeground.isActive = UIApplication.shared.applicationState == .active
+        GPUForeground.startObserving()
         guard observers.isEmpty else { return }
-        let center = NotificationCenter.default
         observers = [
-            center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+            ) { _ in
                 Task { await QwenCleanupEngine.shared.unload() }
-            },
-            // Resigning active comes before the background, while the GPU is
-            // still allowed, so work stops in time.
-            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
-                CleanupForeground.isActive = false
-            },
-            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-                CleanupForeground.isActive = true
             },
         ]
     }
@@ -313,13 +306,31 @@ private final class CleanupRace<T: Sendable>: @unchecked Sendable {
     }
 }
 
-/// Whether Muesli is active, readable from any thread. Cleanup checks it
-/// before each GPU step.
-enum CleanupForeground {
+/// Whether Muesli is active, readable from any thread. MLX work checks it
+/// before each GPU step, because iOS doesn't allow GPU work in the background.
+enum GPUForeground {
     private static let state = OSAllocatedUnfairLock(initialState: false)
+    @MainActor private static var observers: [NSObjectProtocol] = []
 
     static var isActive: Bool {
         get { state.withLock { $0 } }
         set { state.withLock { $0 = newValue } }
+    }
+
+    /// Sets `isActive` from the app state and keeps it current. Resigning
+    /// active comes before the background, while the GPU is still allowed, so
+    /// work stops in time.
+    @MainActor static func startObserving() {
+        isActive = UIApplication.shared.applicationState == .active
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+                isActive = false
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+                isActive = true
+            },
+        ]
     }
 }

@@ -304,8 +304,8 @@ struct TranscriptionModelLogo: View {
         Group {
             if model.family == .apple {
                 Image(systemName: "apple.logo").font(.title2)
-            } else if model.family == .parakeet || model.family == .nemotron {
-                Image("NvidiaLogo")
+            } else if [.parakeet, .nemotron, .canary, .bark, .fluidVoice].contains(model.family) {
+                Image(model.family == .bark ? "LoyalLogo" : model.family == .fluidVoice ? "FluidVoiceLogo" : "NvidiaLogo")
                     .resizable()
                     .scaledToFit()
                     .padding(4)

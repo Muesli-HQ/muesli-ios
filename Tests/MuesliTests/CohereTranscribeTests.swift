@@ -6,6 +6,11 @@ import XCTest
 #endif
 
 final class CohereTranscribeTests: XCTestCase {
+    func testCohereAndParakeetUnifiedLeadTheModelList() {
+        XCTAssertEqual(Array(LocalTranscriptionModelFamily.allCases.prefix(3)), [.cohere, .parakeet, .phonon])
+        XCTAssertEqual(LocalTranscriptionModelFamily.parakeet.models.first, .parakeetUnified)
+    }
+
     func testPromptIdsMatchExpectedModeAndLanguageTokens() {
         XCTAssertEqual(CohereTranscribeLanguage.auto.promptIds(mode: .clean), [13764, 7, 4, 5, 222, 21])
         XCTAssertEqual(CohereTranscribeLanguage.auto.promptIds(mode: .verbatim), [13764, 7, 4, 5, 221, 21])

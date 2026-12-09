@@ -684,6 +684,35 @@ struct ModelDownloadSpec: Sendable {
             requiredModels = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
             requiredSupportingFiles = ["parakeet_vocab.json"]
             repoRoot = fluidAudioModelsRoot.appendingPathComponent(model.rawValue, isDirectory: true)
+        case .barkClean:
+            remotePath = "FluidInference/bark-3.0-coreml"
+            subPath = "bark-3.0-clean"
+            requiredModels = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
+            requiredSupportingFiles = ["parakeet_vocab.json", "NOTICE"]
+            repoRoot = fluidAudioModelsRoot.appendingPathComponent("bark-3.0-clean", isDirectory: true)
+        case .nemotronUnified:
+            remotePath = "FluidInference/nemotron-labs-unified-asr-0.6b-coreml"
+            subPath = "coreml"
+            requiredModels = [
+                "nemotron_unified_encoder_int8.mlmodelc",
+                "nemotron_unified_decoder.mlmodelc",
+                "nemotron_unified_joint_decision_single_step.mlmodelc",
+            ]
+            requiredSupportingFiles = ["vocab.json", "metadata.json"]
+            repoRoot = fluidAudioModelsRoot.appendingPathComponent("nemotron-labs-unified-asr-0.6b-coreml", isDirectory: true)
+        case .canary1bV2:
+            remotePath = "FluidInference/canary-1b-v2-coreml"
+            subPath = nil
+            requiredModels = ["Preprocessor.mlmodelc", "EncoderInt4.mlmodelc", "DecoderInt4.mlmodelc", "Projection.mlmodelc"]
+            requiredSupportingFiles = ["vocab.json"]
+            repoRoot = fluidAudioModelsRoot.appendingPathComponent("canary-1b-v2-coreml", isDirectory: true)
+        case .fluidSpeechPro:
+            // MLX weights, not Core ML: no .mlmodelc bundles.
+            remotePath = "FluidVoice-Labs/fluid-speech-pro-mlx"
+            subPath = nil
+            requiredModels = []
+            requiredSupportingFiles = FluidSpeechMLX.files
+            repoRoot = fluidAudioModelsRoot.appendingPathComponent("fluid-speech-pro-mlx", isDirectory: true)
         case .nemotron35:
             remotePath = "FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML"
             subPath = "multilingual/2240ms"
@@ -738,10 +767,15 @@ struct ModelDownloadSpec: Sendable {
         }
     }
 
-    // Pin validated artifacts rather than moving main branches.
+    // Match the macOS validated dense GPU artifact rather than a moving Phonon main.
+    // The four catalog models use the revisions the Mac validated.
     var revision: String {
         switch model {
         case .phonon25: "a042ef89966d289df295709b58ffdabb50bd2510"
+        case .barkClean: "73b0c0da665d29ea0332e9f0d32da8e26a4cdb38"
+        case .nemotronUnified: "bd13ddde81d3134719c520845346b3252daf3175"
+        case .canary1bV2: "224631d3724c8f34c2d4d99b92e7e26cd6d2f93b"
+        case .fluidSpeechPro: "aeb1d4e43487586b15d86c0a1dd4511e1cf6b7a0"
         case .cohereTranscribe2: CohereTranscribeVariant.standard.revision
         case .cohereTranscribe2Nano: CohereTranscribeVariant.nano.revision
         default: "main"

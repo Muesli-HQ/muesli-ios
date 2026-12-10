@@ -13,16 +13,14 @@ struct CohereTranscriptionOutput: Sendable, Equatable {
 struct CohereGPUInterruptedError: Error {}
 
 enum CohereTranscribeUtils {
-    /// Allowance for encoder-frame quantization when deciding whether a repeated phrase
-    /// falls inside the chunks' shared audio window.
-    private static let overlapTimingTolerance: TimeInterval = 0.5
-
     private static func isUnspacedScriptScalar(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
-        case 0x3040...0x30FF, // Hiragana & Katakana
+        case 0x3000...0x303F, // CJK Symbols and Punctuation
+             0x3040...0x30FF, // Hiragana & Katakana
              0x3400...0x4DBF, // CJK Unified Ideographs Extension A
              0x4E00...0x9FFF, // CJK Unified Ideographs
              0xF900...0xFAFF, // CJK Compatibility Ideographs
+             0xFF00...0xFFEF, // Halfwidth and Fullwidth Forms
              0x20000...0x2A6DF, // CJK Unified Ideographs Extension B
              0x0E00...0x0E7F, // Thai
              0x0E80...0x0EFF, // Lao
@@ -52,273 +50,83 @@ enum CohereTranscribeUtils {
         return isUnspacedBoundary(lhs, rhs) ? (lhs + rhs) : (lhs + " " + rhs)
     }
 
-    /// Character-level trailing-seam deduplication for unspaced scripts (e.g. Japanese, Chinese, Thai).
-    private static func mergeUnspacedOverlap(merged: String, next: String) -> String? {
-        struct NormChar {
-            let index: String.Index
-            let norm: Character
-            let isDigit: Bool
-            let isASCIILetter: Bool
-        }
+    /// Split audio longer than `maxChunkSamples` into non-overlapping chunks, cutting at
+    /// the quietest 100 ms inside the last `searchSamples` of each window. Ported from the
+    /// Mac (Muesli-HQ/muesli#841), which follows Cohere's `split_audio_chunks_energy`.
+    /// Cutting at a pause means no audio is transcribed twice, so nothing has to be
+    /// deduplicated and a phrase the speaker really repeated is never dropped.
+    static func pauseAlignedChunkRanges(
+        samples: [Float],
+        maxChunkSamples: Int = CohereTranscribeConfig.maxAudioSamples,
+        searchSamples: Int = 10 * CohereTranscribeConfig.sampleRate,
+        energyWindowSamples: Int = CohereTranscribeConfig.sampleRate / 10
+    ) -> [Range<Int>] {
+        let total = samples.count
+        guard total > 0, maxChunkSamples > 0 else { return [] }
+        guard total > maxChunkSamples else { return [0..<total] }
 
-        func extractNormChars(from text: String, maxCount: Int, fromEnd: Bool) -> [NormChar] {
-            var collected: [NormChar] = []
-            if fromEnd {
-                var idx = text.endIndex
-                while idx > text.startIndex && collected.count < maxCount {
-                    idx = text.index(before: idx)
-                    let ch = text[idx]
-                    if ch.isLetter || ch.isNumber {
-                        let lowered = Character(ch.lowercased())
-                        let isASCII = ch.unicodeScalars.allSatisfy(\.isASCII)
-                        collected.append(NormChar(
-                            index: idx,
-                            norm: lowered,
-                            isDigit: isASCII && ch.isNumber,
-                            isASCIILetter: isASCII && ch.isLetter
-                        ))
+        let window = max(1, min(energyWindowSamples, maxChunkSamples / 2))
+        let step = max(1, window / 2)
+        let clampedSearch = min(max(window, searchSamples), maxChunkSamples / 2)
+
+        var ranges: [Range<Int>] = []
+        var start = 0
+        while start < total {
+            let maxEnd = min(start + maxChunkSamples, total)
+            if maxEnd == total {
+                ranges.append(start..<total)
+                break
+            }
+            let searchStart = max(start + window, maxEnd - clampedSearch)
+            var bestCut = maxEnd
+            var bestEnergy = Float.greatestFiniteMagnitude
+            samples.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                var pos = searchStart
+                while pos + window <= maxEnd {
+                    var sumSq: Float = 0
+                    vDSP_svesq(base.advanced(by: pos), 1, &sumSq, vDSP_Length(window))
+                    if sumSq < bestEnergy {
+                        bestEnergy = sumSq
+                        bestCut = pos + window / 2
                     }
-                }
-                collected.reverse()
-            } else {
-                var idx = text.startIndex
-                while idx < text.endIndex && collected.count < maxCount {
-                    let ch = text[idx]
-                    if ch.isLetter || ch.isNumber {
-                        let lowered = Character(ch.lowercased())
-                        let isASCII = ch.unicodeScalars.allSatisfy(\.isASCII)
-                        collected.append(NormChar(
-                            index: idx,
-                            norm: lowered,
-                            isDigit: isASCII && ch.isNumber,
-                            isASCIILetter: isASCII && ch.isLetter
-                        ))
-                    }
-                    idx = text.index(after: idx)
+                    pos += step
                 }
             }
-            return collected
+            ranges.append(start..<bestCut)
+            start = bestCut
         }
-
-        let tail = extractNormChars(from: merged, maxCount: 80, fromEnd: true)
-        let head = extractNormChars(from: next, maxCount: 80, fromEnd: false)
-        let minOverlap = 4
-        guard tail.count >= minOverlap, head.count >= minOverlap else { return nil }
-
-        let maxLen = min(tail.count, head.count)
-        for len in stride(from: maxLen, through: minOverlap, by: -1) {
-            let tailStart = tail.count - len
-            // Never split a multi-digit number or ASCII word at the tail seam.
-            if tailStart > 0 {
-                if tail[tailStart].isDigit && tail[tailStart - 1].isDigit { continue }
-                if tail[tailStart].isASCIILetter && tail[tailStart - 1].isASCIILetter { continue }
-            }
-            for headStart in 0...(head.count - len) {
-                if headStart > 0 {
-                    if head[headStart].isDigit && head[headStart - 1].isDigit { continue }
-                    if head[headStart].isASCIILetter && head[headStart - 1].isASCIILetter { continue }
-                }
-                let headEnd = headStart + len
-                if headEnd < head.count {
-                    if head[headEnd - 1].isDigit && head[headEnd].isDigit { continue }
-                    if head[headEnd - 1].isASCIILetter && head[headEnd].isASCIILetter { continue }
-                }
-                var matches = true
-                for k in 0..<len where tail[tailStart + k].norm != head[headStart + k].norm {
-                    matches = false
-                    break
-                }
-                if matches {
-                    let preAnchor = String(next[..<head[headStart].index])
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    var afterMatch = next.index(after: head[headEnd - 1].index)
-                    let mergedEndsWithPunctuation = merged.last(where: { !$0.isWhitespace })
-                        .map { !$0.isLetter && !$0.isNumber } ?? false
-                    if mergedEndsWithPunctuation {
-                        while afterMatch < next.endIndex {
-                            let ch = next[afterMatch]
-                            if ch.isLetter || ch.isNumber { break }
-                            afterMatch = next.index(after: afterMatch)
-                        }
-                    }
-                    let postOverlap = String(next[afterMatch...])
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    // Text before the matched run was spoken before the overlap, so it
-                    // must be spliced in ahead of it rather than appended after it.
-                    let anchorIndex = tail[tailStart].index
-                    let prefix = String(merged[..<anchorIndex])
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    let overlap = String(merged[anchorIndex...])
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    var result = appendTranscriptPiece(prefix, preAnchor)
-                    result = appendTranscriptPiece(result, overlap)
-                    result = appendTranscriptPiece(result, postOverlap)
-                    return result
-                }
-            }
-        }
-        return nil
+        return ranges
     }
 
-    /// Merge transcripts from overlapping audio chunks by deduplicating shared content.
-    /// Evaluates candidate matches against the trailing boundary of chunk N so only true
-    /// seam overlaps are deduplicated while preserving distinct numbers and non-overlap text.
-    /// Falls back to script-aware character matching for unspaced scripts (e.g. CJK).
-    static func mergeOverlappingTranscripts(_ transcripts: [String]) -> String {
-        mergeOverlappingTranscriptsWithTimings(
-            transcripts.map { (text: $0, tokens: nil) }
-        ).text
+    /// Join transcripts from non-overlapping chunks, without a space where either side is
+    /// an unspaced script (Chinese, Japanese, Thai, ...).
+    static func joinChunkTranscripts(_ transcripts: [String]) -> String {
+        joinChunkTranscriptsWithTimings(transcripts.map { (text: $0, tokens: nil) }).text
     }
 
-    /// Merge chunk texts and optional word-aligned tokens in lockstep so surviving tokens
-    /// always match the merged transcript word-for-word. Drops all timings (returning `[]`)
-    /// if any non-empty chunk lacks aligned timings or uses character-level unspaced merging.
-    static func mergeOverlappingTranscriptsWithTimings(
+    /// Join chunk texts and their word timings. Timings are kept only when every non-empty
+    /// chunk has one timing per word, so the tokens always match the text word for word;
+    /// otherwise callers get plain text, as with any other untimed transcript.
+    static func joinChunkTranscriptsWithTimings(
         _ chunks: [(text: String, tokens: [TimedTranscriptToken]?)]
     ) -> CohereTranscriptionOutput {
-        guard !chunks.isEmpty else {
-            return CohereTranscriptionOutput(text: "", tokens: [])
-        }
-        if chunks.count == 1 {
-            let first = chunks[0]
-            let words = first.text.split(whereSeparator: \.isWhitespace)
-            if let tokens = first.tokens, tokens.count == words.count {
-                return CohereTranscriptionOutput(text: first.text, tokens: tokens)
-            }
-            return CohereTranscriptionOutput(text: first.text, tokens: [])
-        }
-
-        let normalize: (String) -> String = { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
-
-        var merged = ""
-        var mergedTokens: [TimedTranscriptToken] = []
+        var text = ""
+        var tokens: [TimedTranscriptToken] = []
         var timingsValid = true
-
         for chunk in chunks {
-            let nextChunk = chunk.text
-            guard !nextChunk.isEmpty else { continue }
-
-            let nextWords = nextChunk.split(whereSeparator: \.isWhitespace).map(String.init)
-            let chunkTokens: [TimedTranscriptToken]?
-            if timingsValid, let tokens = chunk.tokens, tokens.count == nextWords.count {
-                chunkTokens = tokens
-            } else {
+            let piece = chunk.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !piece.isEmpty else { continue }
+            let joinsUnspaced = !text.isEmpty && isUnspacedBoundary(text, piece)
+            text = appendTranscriptPiece(text, piece)
+            let wordCount = piece.split(whereSeparator: \.isWhitespace).count
+            if joinsUnspaced || chunk.tokens?.count != wordCount {
                 timingsValid = false
-                chunkTokens = nil
-            }
-
-            guard !merged.isEmpty else {
-                merged = nextChunk
-                if let chunkTokens {
-                    mergedTokens = chunkTokens
-                }
-                continue
-            }
-
-            let prevWords = merged.split(whereSeparator: \.isWhitespace).map(String.init)
-
-            let prevTokens: [(index: Int, norm: String)] = prevWords.enumerated().compactMap { idx, word in
-                let norm = normalize(word)
-                return norm.isEmpty ? nil : (idx, norm)
-            }
-            let nextNormTokens: [(index: Int, norm: String)] = nextWords.enumerated().compactMap { idx, word in
-                let norm = normalize(word)
-                return norm.isEmpty ? nil : (idx, norm)
-            }
-
-            let tail = Array(prevTokens.suffix(40))
-            let head = Array(nextNormTokens.prefix(40))
-
-            let previousChunkEnd = (timingsValid && chunkTokens != nil) ? mergedTokens.last?.endTime : nil
-
-            var bestHeadStart = -1
-            var bestHeadEnd = 0
-            var bestTailStart = 0
-
-            let spacedMergeAllowed = !containsUnspacedScript(merged) && !containsUnspacedScript(nextChunk)
-            if spacedMergeAllowed, tail.count >= 3, head.count >= 3 {
-                let maxLen = min(tail.count, head.count)
-                for len in stride(from: maxLen, through: 3, by: -1) {
-                    let tailStart = tail.count - len
-                    var foundHeadStart: Int?
-                    for headStart in 0...(head.count - len) {
-                        var matches = true
-                        for k in 0..<len where tail[tailStart + k].norm != head[headStart + k].norm {
-                            matches = false
-                            break
-                        }
-                        guard matches else { continue }
-                        // A repeated phrase spoken after the previous chunk's audio ends
-                        // is new speech, not overlap, so it must be kept.
-                        if let chunkTokens, let previousChunkEnd {
-                            let matchedStart = chunkTokens[head[headStart].index].startTime
-                            guard matchedStart <= previousChunkEnd + overlapTimingTolerance else { continue }
-                        }
-                        foundHeadStart = headStart
-                        break
-                    }
-                    if let foundHeadStart {
-                        bestHeadStart = foundHeadStart
-                        bestHeadEnd = foundHeadStart + len
-                        bestTailStart = tailStart
-                        break
-                    }
-                }
-            }
-
-            if bestHeadStart >= 0 {
-                let anchorWordIndex = head[bestHeadStart].index
-                let dropEndWordIndex = head[bestHeadEnd - 1].index + 1
-                let prevAnchorWordIndex = prevTokens[bestTailStart].index
-
-                let preAnchor = nextWords[..<anchorWordIndex].joined(separator: " ")
-                let postOverlap = nextWords[dropEndWordIndex...].joined(separator: " ")
-
-                // Words before the matched run were spoken before the overlap, so splice
-                // them in ahead of it instead of appending them after it.
-                let prefix = prevWords[..<prevAnchorWordIndex].joined(separator: " ")
-                let overlap = prevWords[prevAnchorWordIndex...].joined(separator: " ")
-                var spliced = appendTranscriptPiece(prefix, preAnchor)
-                spliced = appendTranscriptPiece(spliced, overlap)
-                merged = appendTranscriptPiece(spliced, postOverlap)
-
-                if timingsValid, let chunkTokens, mergedTokens.count == prevWords.count {
-                    let preTokens = Array(chunkTokens[..<anchorWordIndex])
-                    let postTokens = Array(chunkTokens[dropEndWordIndex...])
-                    let newTokens = Array(mergedTokens[..<prevAnchorWordIndex])
-                        + preTokens
-                        + Array(mergedTokens[prevAnchorWordIndex...])
-                        + postTokens
-                    if zip(newTokens, newTokens.dropFirst()).allSatisfy({ $0.startTime <= $1.startTime }) {
-                        mergedTokens = newTokens
-                    } else {
-                        timingsValid = false
-                    }
-                } else {
-                    timingsValid = false
-                }
-            } else if (containsUnspacedScript(String(merged.suffix(80))) || containsUnspacedScript(String(nextChunk.prefix(80)))),
-                      let unspacedMerged = mergeUnspacedOverlap(merged: merged, next: nextChunk) {
-                merged = unspacedMerged
-                timingsValid = false
-            } else {
-                let joinedUnspaced = isUnspacedBoundary(merged, nextChunk)
-                merged = appendTranscriptPiece(merged, nextChunk)
-                if timingsValid, !joinedUnspaced, let chunkTokens,
-                   mergedTokens.last.map({ last in chunkTokens.first.map { $0.startTime >= last.startTime } ?? true }) ?? true {
-                    mergedTokens.append(contentsOf: chunkTokens)
-                } else {
-                    timingsValid = false
-                }
+            } else if let chunkTokens = chunk.tokens {
+                tokens.append(contentsOf: chunkTokens)
             }
         }
-
-        let finalWords = merged.split(whereSeparator: \.isWhitespace)
-        let isMonotonic = zip(mergedTokens, mergedTokens.dropFirst()).allSatisfy { $0.startTime <= $1.startTime }
-        if !timingsValid || mergedTokens.count != finalWords.count || !isMonotonic {
-            return CohereTranscriptionOutput(text: merged, tokens: [])
-        }
-        return CohereTranscriptionOutput(text: merged, tokens: mergedTokens)
+        return CohereTranscriptionOutput(text: text, tokens: timingsValid ? tokens : [])
     }
 
     /// Align the decoder's generated words onto CTC word timestamps using monotonic LCS.
@@ -713,7 +521,6 @@ private enum CohereTranscribeConfig {
     static let nMels = 128
     static let winLength = 400
     static let maxAudioSamples = 35 * 16_000
-    static let chunkOverlapSamples = 5 * 16_000
     static let encoderFrameSeconds = 0.08 // 8x subsampling * 10ms hop
     static let mlxCacheLimitBytes = 128 * 1024 * 1024
 }
@@ -1278,21 +1085,10 @@ final class CohereV2MLXEngine: @unchecked Sendable {
             return CohereTranscriptionOutput(text: "", tokens: [])
         }
 
-        let maxSamples = CohereTranscribeConfig.maxAudioSamples
-        let overlap = CohereTranscribeConfig.chunkOverlapSamples
-        let stride = maxSamples - overlap
-        var chunks: [(slice: ArraySlice<Float>, startSample: Int, endSample: Int)] = []
-        if samples.count <= maxSamples {
-            chunks.append((samples[...], 0, samples.count))
-        } else {
-            var pos = 0
-            while pos < samples.count {
-                let end = min(pos + maxSamples, samples.count)
-                chunks.append((samples[pos..<end], pos, end))
-                if end == samples.count { break }
-                pos += stride
+        let chunks: [(slice: ArraySlice<Float>, startSample: Int, endSample: Int)] =
+            CohereTranscribeUtils.pauseAlignedChunkRanges(samples: samples).map { range in
+                (samples[range], range.lowerBound, range.upperBound)
             }
-        }
 
         let prompt = language.promptIds(mode: mode)
         let eos = Int32(meta.decoder.eos_token_id)
@@ -1369,6 +1165,6 @@ final class CohereV2MLXEngine: @unchecked Sendable {
             onChunkProgress?(Double(chunk.endSample) / Double(max(samples.count, 1)))
         }
 
-        return CohereTranscribeUtils.mergeOverlappingTranscriptsWithTimings(chunkOutputs)
+        return CohereTranscribeUtils.joinChunkTranscriptsWithTimings(chunkOutputs)
     }
 }

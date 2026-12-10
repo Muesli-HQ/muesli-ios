@@ -29,64 +29,76 @@ final class CohereTranscribeTests: XCTestCase {
         )
     }
 
-    func testMergeOverlappingTranscriptsDeduplicatesSharedWindow() {
-        let chunks = [
-            "We should ship the new transcription model before Friday afternoon.",
-            "the new transcription model before Friday afternoon and test it on iPhone.",
-        ]
-        XCTAssertEqual(
-            CohereTranscribeUtils.mergeOverlappingTranscripts(chunks),
-            "We should ship the new transcription model before Friday afternoon. and test it on iPhone."
-        )
-        XCTAssertEqual(CohereTranscribeUtils.mergeOverlappingTranscripts(["Single chunk"]), "Single chunk")
-        XCTAssertEqual(CohereTranscribeUtils.mergeOverlappingTranscripts([]), "")
+    func testPauseAlignedChunkRangesHandleEmptyAndShortAudio() {
+        XCTAssertTrue(CohereTranscribeUtils.pauseAlignedChunkRanges(samples: [], maxChunkSamples: 1000).isEmpty)
+        let short = [Float](repeating: 0.5, count: 800)
+        XCTAssertEqual(CohereTranscribeUtils.pauseAlignedChunkRanges(samples: short, maxChunkSamples: 1000), [0..<800])
     }
 
-    func testMergeOverlappingTranscriptsPreservesNumbersAndTrailingSeam() {
-        XCTAssertEqual(
-            CohereTranscribeUtils.mergeOverlappingTranscripts([
-                "We chose room 10.",
-                "We chose room 20. The meeting is at nine.",
-            ]),
-            "We chose room 10. We chose room 20. The meeting is at nine."
+    func testPauseAlignedChunkRangesCutAtTheQuietestPauseWithoutOverlap() {
+        let sampleRate = 1_000
+        var samples = [Float](repeating: 0.5, count: 60 * sampleRate)
+        // A 400-sample pause centred on 29 s, inside the [25 s, 35 s] search window.
+        let valley = 28_800..<29_200
+        for i in valley { samples[i] = 0 }
+        let ranges = CohereTranscribeUtils.pauseAlignedChunkRanges(
+            samples: samples,
+            maxChunkSamples: 35 * sampleRate,
+            searchSamples: 10 * sampleRate,
+            energyWindowSamples: sampleRate / 10
         )
-        XCTAssertEqual(
-            CohereTranscribeUtils.mergeOverlappingTranscripts([
-                "Sales were 100 in January",
-                "Sales were 200 in February",
-            ]),
-            "Sales were 100 in January Sales were 200 in February"
+        XCTAssertEqual(ranges.count, 2)
+        XCTAssertEqual(ranges[0].lowerBound, 0)
+        XCTAssertTrue(valley.contains(ranges[0].upperBound) || ranges[0].upperBound == valley.upperBound)
+        XCTAssertEqual(ranges[1].lowerBound, ranges[0].upperBound)
+        XCTAssertEqual(ranges[1].upperBound, samples.count)
+        XCTAssertTrue(ranges.allSatisfy { $0.count <= 35 * sampleRate })
+    }
+
+    func testPauseAlignedChunkRangesCoverLongAudioContiguously() {
+        let samples = [Float](repeating: 0.25, count: 10_000)
+        let ranges = CohereTranscribeUtils.pauseAlignedChunkRanges(
+            samples: samples,
+            maxChunkSamples: 3_500,
+            searchSamples: 1_000,
+            energyWindowSamples: 100
         )
+        XCTAssertGreaterThanOrEqual(ranges.count, 3)
+        XCTAssertEqual(ranges.first?.lowerBound, 0)
+        XCTAssertEqual(ranges.last?.upperBound, samples.count)
+        for idx in ranges.indices {
+            XCTAssertGreaterThan(ranges[idx].count, 0)
+            XCTAssertLessThanOrEqual(ranges[idx].count, 3_500)
+            if idx > 0 { XCTAssertEqual(ranges[idx].lowerBound, ranges[idx - 1].upperBound) }
+        }
+    }
+
+    func testJoinChunkTranscriptsKeepsRepeatedPhrasesAndNumbers() {
+        XCTAssertEqual(CohereTranscribeUtils.joinChunkTranscripts([]), "")
+        XCTAssertEqual(CohereTranscribeUtils.joinChunkTranscripts(["Hello world"]), "Hello world")
         XCTAssertEqual(
-            CohereTranscribeUtils.mergeOverlappingTranscripts([
-                "I think the price changed",
-                "I think the team is ready",
-            ]),
-            "I think the price changed I think the team is ready"
-        )
-        XCTAssertEqual(
-            CohereTranscribeUtils.mergeOverlappingTranscripts([
-                "I think the price changed. We should ship today.",
-                "I think the team is ready. We should ship today and celebrate.",
-            ]),
-            "I think the price changed. I think the team is ready. We should ship today. and celebrate."
+            CohereTranscribeUtils.joinChunkTranscripts(["Ship 10 boxes.", "Ship 20 boxes.", "Ship 20 boxes."]),
+            "Ship 10 boxes. Ship 20 boxes. Ship 20 boxes."
         )
     }
 
-    func testMergeOverlappingTranscriptsDeduplicatesUnspacedScripts() {
+    func testJoinChunkTranscriptsOmitsSpacesBetweenChineseAndJapanese() {
         XCTAssertEqual(
-            CohereTranscribeUtils.mergeOverlappingTranscripts([
-                "まず駅に行きます。切符を買います。",
-                "切符を買います。それから電車に乗ります。",
-            ]),
-            "まず駅に行きます。切符を買います。それから電車に乗ります。"
+            CohereTranscribeUtils.joinChunkTranscripts(["今天天气很好。", "我们去公园吧。"]),
+            "今天天气很好。我们去公园吧。"
         )
         XCTAssertEqual(
-            CohereTranscribeUtils.mergeOverlappingTranscripts([
-                "我们选了10号房间。",
-                "我们选了20号房间。会议九点开始。",
-            ]),
-            "我们选了10号房间。我们选了20号房间。会议九点开始。"
+            CohereTranscribeUtils.joinChunkTranscripts(["今日はいい天気です。", "公園に行きましょう。"]),
+            "今日はいい天気です。公園に行きましょう。"
+        )
+        XCTAssertEqual(
+            CohereTranscribeUtils.joinChunkTranscripts(["Intro.", "切符を買います。"]),
+            "Intro.切符を買います。"
+        )
+        // Japanese first, English later: English chunks still get a space.
+        XCTAssertEqual(
+            CohereTranscribeUtils.joinChunkTranscripts(["切符を買います。", "We should ship today.", "We should ship today."]),
+            "切符を買います。We should ship today. We should ship today."
         )
     }
 
@@ -225,67 +237,34 @@ final class CohereTranscribeTests: XCTestCase {
         )
     }
 
-    func testMergeOverlappingTranscriptsWithTimingsKeepsExactWordParity() {
-        let chunk1Words = ["We", "ship", "the", "new", "model", "Friday."]
-        let chunk1Tokens = chunk1Words.enumerated().map { idx, word in
-            TimedTranscriptToken(token: " " + word, startTime: Double(idx), endTime: Double(idx) + 0.8, confidence: 1)
+    func testJoinChunkTranscriptsWithTimingsKeepsWordParity() {
+        func tokens(_ words: [String], from start: Double) -> [TimedTranscriptToken] {
+            words.enumerated().map { idx, word in
+                TimedTranscriptToken(token: " " + word, startTime: start + Double(idx), endTime: start + Double(idx) + 0.8, confidence: 1)
+            }
         }
-        let chunk2Words = ["the", "new", "model", "Friday", "and", "test", "it."]
-        let chunk2Tokens = chunk2Words.enumerated().map { idx, word in
-            TimedTranscriptToken(token: " " + word, startTime: Double(idx) + 2, endTime: Double(idx) + 2.8, confidence: 1)
-        }
-
-        let merged = CohereTranscribeUtils.mergeOverlappingTranscriptsWithTimings([
-            (text: chunk1Words.joined(separator: " "), tokens: chunk1Tokens),
-            (text: chunk2Words.joined(separator: " "), tokens: chunk2Tokens),
+        let first = ["We", "should", "ship", "today."]
+        let second = ["We", "should", "ship", "today."]
+        let joined = CohereTranscribeUtils.joinChunkTranscriptsWithTimings([
+            (text: first.joined(separator: " "), tokens: tokens(first, from: 30)),
+            (text: second.joined(separator: " "), tokens: tokens(second, from: 34)),
         ])
-        XCTAssertEqual(merged.text, "We ship the new model Friday. and test it.")
+        // A phrase said twice either side of a cut is kept twice, in spoken order.
+        XCTAssertEqual(joined.text, "We should ship today. We should ship today.")
         XCTAssertEqual(
-            merged.tokens.map { $0.token.trimmingCharacters(in: .whitespaces) }.joined(separator: " "),
-            merged.text
+            joined.tokens.map { $0.token.trimmingCharacters(in: .whitespaces) }.joined(separator: " "),
+            joined.text
         )
+        XCTAssertEqual(joined.tokens.map(\.startTime), [30, 31, 32, 33, 34, 35, 36, 37])
 
-        // Pre-anchor words whose timestamps precede the previous chunk's tail must drop timings
-        // rather than emitting out-of-order token start times.
-        let prevTokens = ["We", "should", "ship", "today."].enumerated().map { idx, word in
-            TimedTranscriptToken(token: " " + word, startTime: 32.0 + Double(idx) * 0.5, endTime: 32.4 + Double(idx) * 0.5, confidence: 1)
-        }
-        let nextTokens = [
-            TimedTranscriptToken(token: " New", startTime: 30.5, endTime: 30.9, confidence: 1),
-            TimedTranscriptToken(token: " item.", startTime: 31.0, endTime: 31.4, confidence: 1),
-            TimedTranscriptToken(token: " We", startTime: 32.0, endTime: 32.4, confidence: 1),
-            TimedTranscriptToken(token: " should", startTime: 32.5, endTime: 32.9, confidence: 1),
-            TimedTranscriptToken(token: " ship", startTime: 33.0, endTime: 33.4, confidence: 1),
-            TimedTranscriptToken(token: " today.", startTime: 33.5, endTime: 33.9, confidence: 1),
-        ]
-        // Words recovered before the overlap keep their spoken order and their timings.
-        let outOfOrder = CohereTranscribeUtils.mergeOverlappingTranscriptsWithTimings([
-            (text: "We should ship today.", tokens: prevTokens),
-            (text: "New item. We should ship today.", tokens: nextTokens),
+        // A chunk without timings means the transcript has none, rather than timings
+        // that skip some of its words.
+        let partial = CohereTranscribeUtils.joinChunkTranscriptsWithTimings([
+            (text: "We should ship today.", tokens: tokens(first, from: 30)),
+            (text: "New item.", tokens: nil),
         ])
-        XCTAssertEqual(outOfOrder.text, "New item. We should ship today.")
-        XCTAssertEqual(outOfOrder.tokens.map(\.token), [" New", " item.", " We", " should", " ship", " today."])
-        XCTAssertEqual(outOfOrder.tokens.map(\.startTime), [30.5, 31.0, 32.0, 32.5, 33.0, 33.5])
-    }
-
-    func testMergeOverlappingTranscriptsKeepsRepetitionOutsideSharedWindow() {
-        let prevTokens = ["We", "should", "ship", "today."].enumerated().map { idx, word in
-            TimedTranscriptToken(token: " " + word, startTime: 25.0 + Double(idx) * 0.5, endTime: 25.4 + Double(idx) * 0.5, confidence: 1)
-        }
-        let nextTokens = [
-            TimedTranscriptToken(token: " Okay", startTime: 39.0, endTime: 39.4, confidence: 1),
-            TimedTranscriptToken(token: " then.", startTime: 39.5, endTime: 39.9, confidence: 1),
-            TimedTranscriptToken(token: " We", startTime: 40.0, endTime: 40.4, confidence: 1),
-            TimedTranscriptToken(token: " should", startTime: 40.5, endTime: 40.9, confidence: 1),
-            TimedTranscriptToken(token: " ship", startTime: 41.0, endTime: 41.4, confidence: 1),
-            TimedTranscriptToken(token: " today.", startTime: 41.5, endTime: 41.9, confidence: 1),
-        ]
-        let merged = CohereTranscribeUtils.mergeOverlappingTranscriptsWithTimings([
-            (text: "We should ship today.", tokens: prevTokens),
-            (text: "Okay then. We should ship today.", tokens: nextTokens),
-        ])
-        XCTAssertEqual(merged.text, "We should ship today. Okay then. We should ship today.")
-        XCTAssertEqual(merged.tokens.count, 10)
+        XCTAssertEqual(partial.text, "We should ship today. New item.")
+        XCTAssertTrue(partial.tokens.isEmpty)
     }
 
     func testGPUExecutionPolicyDrainsInFlightWorkAndBlocksSubsequentOps() {

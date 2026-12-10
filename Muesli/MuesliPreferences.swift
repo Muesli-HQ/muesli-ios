@@ -31,6 +31,8 @@ enum MuesliPreferences {
     static let openAIModelKey = "muesli.meetings.summary.openAI.model"
     static let anthropicModelKey = "muesli.meetings.summary.anthropic.model"
     static let chatGPTModelKey = "muesli.meetings.summary.chatGPT.model"
+    static let customLLMBaseURLKey = "muesli.meetings.summary.customLLM.baseURL"
+    static let customLLMModelKey = "muesli.meetings.summary.customLLM.model"
     static let meetingTemplateKey = "muesli.meetings.template"
     static let iCloudSyncEnabledKey = "muesli.sync.icloud.enabled"
     static let pinnedSectionsKey = "muesli.navigation.pinnedSections"
@@ -154,11 +156,15 @@ enum MuesliPreferences {
         return trimmedValue
     }
 
+    static var customLLMBaseURL: String {
+        (UserDefaults.standard.string(forKey: customLLMBaseURLKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func summaryModel(for backend: MeetingSummaryBackend) -> String {
         switch backend {
         case .chatGPT: return chatGPTModel
         case .openRouter: return openRouterModel
-        case .openAI, .anthropic:
+        case .openAI, .anthropic, .customLLM:
             let value = UserDefaults.standard.string(forKey: backend.modelPreferenceKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return value.isEmpty ? backend.defaultModel : value
         }
@@ -185,6 +191,7 @@ enum MeetingSummaryBackend: String, CaseIterable, Identifiable {
     case chatGPT = "chatgpt"
     case openAI = "openai"
     case anthropic = "anthropic"
+    case customLLM = "custom_llm"
 
     static let defaultOpenRouterModel = "openrouter/free"
     static let defaultChatGPTModel = "gpt-6.1-sol"
@@ -199,6 +206,7 @@ enum MeetingSummaryBackend: String, CaseIterable, Identifiable {
             "ChatGPT"
         case .openAI: "OpenAI API"
         case .anthropic: "Anthropic"
+        case .customLLM: "Custom server"
         }
     }
 
@@ -208,6 +216,7 @@ enum MeetingSummaryBackend: String, CaseIterable, Identifiable {
         case .openRouter: MuesliPreferences.openRouterModelKey
         case .openAI: MuesliPreferences.openAIModelKey
         case .anthropic: MuesliPreferences.anthropicModelKey
+        case .customLLM: MuesliPreferences.customLLMModelKey
         }
     }
 
@@ -217,6 +226,8 @@ enum MeetingSummaryBackend: String, CaseIterable, Identifiable {
         case .openRouter: SummaryModelPreset.openRouterModels
         case .openAI: SummaryModelPreset.openAIModels
         case .anthropic: SummaryModelPreset.anthropicModels
+        // A custom server's model names are the user's own, so telemetry reports them as "custom".
+        case .customLLM: []
         }
     }
 
@@ -228,7 +239,27 @@ enum MeetingSummaryBackend: String, CaseIterable, Identifiable {
             Self.defaultChatGPTModel
         case .openAI: "gpt-6.1-sol"
         case .anthropic: "claude-sonnet-5-5"
+        case .customLLM: ""
         }
+    }
+}
+
+/// An OpenAI-compatible server the user runs or trusts, such as a home server reached over Tailscale.
+enum CustomLLMEndpoint {
+    private static let suffix = "/chat/completions"
+
+    /// Accepts a base URL (`https://host/v1`) or a pasted full path, and returns the chat completions URL.
+    /// Only https is accepted, so keys and transcripts never travel in the clear.
+    static func chatCompletionsURL(from value: String) -> URL? {
+        guard var components = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty
+        else { return nil }
+        var path = components.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        if !path.hasSuffix(suffix) { path += suffix }
+        components.percentEncodedPath = path
+        return components.url
     }
 }
 

@@ -108,7 +108,7 @@ targets:
       - package: FluidAudio
       - package: TelemetryDeck
       - package: WhisperKit
-      # Transcript cleanup (Qwen 0.8B) and Fluid Speech Pro on MLX; app only, never the keyboard.
+      # Transcript cleanup (Qwen 0.8B), Fluid Speech Pro and Cohere Transcribe 2 on MLX; app only, never the keyboard.
       - package: MLXSwift
         product: MLX
       - package: MLXSwift
@@ -158,7 +158,7 @@ targets:
       - package: FluidAudio
       - package: TelemetryDeck
       - package: WhisperKit
-      # Transcript cleanup (Qwen 0.8B) and Fluid Speech Pro on MLX; app only, never the keyboard.
+      # Transcript cleanup (Qwen 0.8B), Fluid Speech Pro and Cohere Transcribe 2 on MLX; app only, never the keyboard.
       - package: MLXSwift
         product: MLX
       - package: MLXSwift
@@ -283,6 +283,7 @@ targets:
       - path: Tests/MuesliTests/ModelSetupFailureTests.swift
       - path: Tests/MuesliTests/ActionButtonDictationTests.swift
       - path: Tests/MuesliTests/SettingsModelCatalogTests.swift
+      - path: Tests/MuesliTests/CohereTranscribeTests.swift
       - path: Tests/MuesliTests/VoiceNoteTranscriptionStopTests.swift
       - path: Shared
       - path: MuesliKeyboard

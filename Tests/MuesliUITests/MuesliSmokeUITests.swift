@@ -523,13 +523,15 @@ final class MuesliSmokeUITests: XCTestCase {
 
         let removeModel = app.buttons["model.remove.parakeet-tdt-ctc-110m"]
         let tabBar = app.buttons["tab.settings"]
-        for _ in 0..<4 {
+        // Short drags without momentum, so the button isn't scrolled past.
+        for _ in 0..<8 {
             if removeModel.exists,
                removeModel.isHittable,
                removeModel.frame.maxY < tabBar.frame.minY {
                 break
             }
-            app.swipeUp()
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
         }
         XCTAssertTrue(removeModel.isHittable)
         XCTAssertTrue(removeModel.isEnabled)

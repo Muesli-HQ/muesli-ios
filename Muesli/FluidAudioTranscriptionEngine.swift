@@ -35,9 +35,12 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
     private var streamingManager: StreamingEouAsrManager?
     private var whisperRuntime: WhisperKitTranscriptionRuntime?
     private var loadedWhisperModel: LocalTranscriptionModel?
+    private var cohereEngine: Any?
+    private var loadedCohereModel: LocalTranscriptionModel?
     private var isLoadingManager = false
     private var isLoadingStreamingManager = false
     private var isLoadingWhisperRuntime = false
+    private var isLoadingCohere = false
     private var selectedModel = MuesliPreferences.transcriptionModel
     private var diarizationRuntime: FluidAudioDiarizationRuntime?
 
@@ -60,9 +63,14 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         streamingManager = nil
         whisperRuntime = nil
         loadedWhisperModel = nil
+        let hadCohere = cohereEngine != nil
+        cohereEngine = nil
+        loadedCohereModel = nil
         isLoadingManager = false
         isLoadingStreamingManager = false
         isLoadingWhisperRuntime = false
+        isLoadingCohere = false
+        if hadCohere { MLX.Memory.clearCache() }
         if let sessionToRelease { await nemotronSessions.release(sessionToRelease) }
         await runtimeToUnload?.unload()
     }
@@ -74,6 +82,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         if model == .canary1bV2 { return canaryManager != nil }
         if model == .fluidSpeechPro { return fluidSpeech != nil }
         if model == .nemotron35 { return nemotronManager != nil }
+        if model.cohereVariant != nil {
+            return loadedCohereModel == model && cohereEngine != nil
+        }
         if model.family == .whisper {
             return loadedWhisperModel == model && whisperRuntime != nil
         }
@@ -103,9 +114,14 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         streamingManager = nil
         whisperRuntime = nil
         loadedWhisperModel = nil
+        let hadCohere = cohereEngine != nil
+        cohereEngine = nil
+        loadedCohereModel = nil
         isLoadingManager = false
         isLoadingStreamingManager = false
         isLoadingWhisperRuntime = false
+        isLoadingCohere = false
+        if hadCohere { MLX.Memory.clearCache() }
         if let sessionToRelease { await nemotronSessions.release(sessionToRelease) }
     }
 
@@ -126,6 +142,11 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             _ = try await loadedNemotronManager(progress: progress)
         } else if selectedModel.unifiedFamily != nil {
             _ = try await loadedUnifiedManager(progress: progress)
+        } else if selectedModel.cohereVariant != nil {
+            guard #available(iOS 18, *) else { throw CocoaError(.featureUnsupported) }
+            let model = selectedModel
+            let generation = modelGeneration
+            _ = try await loadedCohereEngine(for: model, generation: generation, progress: progress)
         } else if selectedModel == .canary1bV2 {
             _ = try await loadedCanaryManager(progress: progress)
         } else if selectedModel == .fluidSpeechPro {
@@ -185,6 +206,10 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         }
         if selectedModel == .nemotron35 {
             return try await transcribeWithNemotron(audioURL: audioURL, progress: progress)
+        }
+        if selectedModel.cohereVariant != nil {
+            guard #available(iOS 18, *) else { throw CocoaError(.featureUnsupported) }
+            return try await transcribeWithCohere(audioURL: audioURL, progress: progress)
         }
         if selectedModel.family == .whisper {
             return try await transcribeWithWhisperKit(audioURL: audioURL, progress: progress)
@@ -431,6 +456,79 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         unifiedManager = manager
         progress?(1, "\(model.shortName) ready")
         return manager
+    }
+
+    @available(iOS 18, *)
+    private func loadedCohereEngine(
+        for model: LocalTranscriptionModel,
+        generation: UUID,
+        progress: (@Sendable (Double, String?) -> Void)?
+    ) async throws -> CohereV2MLXEngine {
+        while isLoadingCohere {
+            try await Task.sleep(for: .milliseconds(150))
+            guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+        }
+        try Task.checkCancellation()
+        guard let variant = model.cohereVariant,
+              generation == modelGeneration,
+              selectedModel == model
+        else { throw CancellationError() }
+        if let existing = cohereEngine as? CohereV2MLXEngine, loadedCohereModel == model {
+            return existing
+        }
+        isLoadingCohere = true
+        defer { if generation == modelGeneration { isLoadingCohere = false } }
+        let directory = try localModelDirectory(for: model)
+        progress?(0.9, "Loading downloaded model...")
+        // Load safetensors on CPU into Apple Silicon unified memory so loading
+        // never submits Metal GPU commands if the app transitions to background.
+        let engine = try Stream.withNewDefaultStream(device: .cpu) {
+            try CohereV2MLXEngine(variant: variant, directory: directory)
+        }
+        try Task.checkCancellation()
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+        cohereEngine = engine
+        loadedCohereModel = model
+        progress?(1, "\(model.shortName) ready")
+        return engine
+    }
+
+    @available(iOS 18, *)
+    private func transcribeWithCohere(
+        audioURL: URL,
+        progress: (@Sendable (TranscriptionProgressUpdate) -> Void)?
+    ) async throws -> DetailedTranscriptionResult {
+        let model = selectedModel
+        let generation = modelGeneration
+        guard model.cohereVariant != nil else { throw CancellationError() }
+        await MLXGPUExecutionPolicy.shared.refreshAndObserve()
+        try Task.checkCancellation()
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+        let samples = try AudioConverter().resampleAudioFile(audioURL)
+        let engine = try await loadedCohereEngine(for: model, generation: generation) { fraction, message in
+            progress?(.init(fractionCompleted: fraction, message: message))
+        }
+        try Task.checkCancellation()
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+        progress?(.init(fractionCompleted: 0, message: "Transcribing"))
+        let mode: CohereTranscribeMode = MuesliPreferences.fillerWordRemovalEnabled ? .clean : .verbatim
+        let output = try engine.transcribe(
+            samples: samples,
+            language: .defaultLanguage,
+            mode: mode,
+            wordTiming: true,
+            gpuPolicy: MLXGPUExecutionPolicy.shared
+        ) { fraction in
+            progress?(.init(fractionCompleted: fraction, message: "Transcribing"))
+        }
+        try Task.checkCancellation()
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+        progress?(.init(fractionCompleted: 1, message: "Transcription complete"))
+        return DetailedTranscriptionResult(
+            text: output.text.trimmingCharacters(in: .whitespacesAndNewlines),
+            duration: Double(samples.count) / 16_000,
+            tokens: output.tokens
+        )
     }
 
     /// Canary transcribes in one language: the phone's preferred language, if
@@ -877,4 +975,126 @@ struct SpeakerDiarizationSegment: Codable, Sendable, Equatable {
     let startTime: TimeInterval
     let endTime: TimeInterval
     let qualityScore: Float
+}
+
+/// Gates Metal GPU command submission against iOS app lifecycle transitions.
+/// Every GPU `eval` runs inside `withGPUPermission`, which atomically checks
+/// foreground state and tracks in-flight GPU work. `willResignActive` revokes new
+/// submissions immediately, and `didEnterBackground` waits for any in-flight GPU
+/// step to finish and synchronize before returning so Metal never runs in the background.
+final class MLXGPUExecutionPolicy: @unchecked Sendable {
+    static let shared = MLXGPUExecutionPolicy()
+
+    private let condition = NSCondition()
+    private var isGPUAllowed = false
+    private var inFlightGPUOps = 0
+    @MainActor private var isObserving = false
+
+    init(initialAllowsGPU: Bool = false) {
+        self.isGPUAllowed = initialAllowsGPU
+    }
+
+    var allowsGPU: Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        condition.lock()
+        defer { condition.unlock() }
+        return isGPUAllowed
+        #endif
+    }
+
+    /// Executes `body` only while foreground GPU work is permitted, keeping
+    /// `didEnterBackground` blocked until the GPU step finishes and synchronizes.
+    func withGPUPermission<T>(
+        synchronizeOnExit: () -> Void = {
+            Stream.gpu.synchronize()
+            MLX.Memory.clearCache()
+        },
+        _ body: () throws -> T
+    ) throws -> T {
+        condition.lock()
+        guard isGPUAllowed else {
+            condition.unlock()
+            throw CohereGPUInterruptedError()
+        }
+        inFlightGPUOps += 1
+        condition.unlock()
+
+        defer {
+            condition.lock()
+            let shouldDrain = !isGPUAllowed
+            condition.unlock()
+            if shouldDrain {
+                synchronizeOnExit()
+            }
+            condition.lock()
+            inFlightGPUOps -= 1
+            if inFlightGPUOps == 0 {
+                condition.broadcast()
+            }
+            condition.unlock()
+        }
+
+        return try body()
+    }
+
+    func revokeGPU() {
+        condition.lock()
+        isGPUAllowed = false
+        condition.unlock()
+    }
+
+    func revokeGPUAndDrain() {
+        condition.lock()
+        isGPUAllowed = false
+        while inFlightGPUOps > 0 {
+            condition.wait()
+        }
+        condition.unlock()
+    }
+
+    func allowGPU() {
+        condition.lock()
+        isGPUAllowed = true
+        condition.unlock()
+    }
+
+    @MainActor
+    func refreshAndObserve() {
+        #if targetEnvironment(simulator)
+        revokeGPU()
+        #else
+        if !isObserving {
+            isObserving = true
+            let center = NotificationCenter.default
+            center.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.revokeGPU()
+            }
+            center.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.revokeGPUAndDrain()
+            }
+            center.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.allowGPU()
+            }
+        }
+        if UIApplication.shared.applicationState == .active {
+            allowGPU()
+        } else {
+            revokeGPU()
+        }
+        #endif
+    }
 }

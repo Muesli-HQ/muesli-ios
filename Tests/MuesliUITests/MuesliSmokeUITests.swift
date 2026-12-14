@@ -508,17 +508,30 @@ final class MuesliSmokeUITests: XCTestCase {
 
         XCTAssertTrue(app.otherElements["Transcription model"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Prepare Model"].exists)
-        XCTAssertTrue(app.staticTexts["Downloaded Models"].exists)
+        XCTAssertTrue(app.otherElements["model.card.parakeet"].exists)
+        let variant = app.buttons["model.variant.parakeet"]
+        XCTAssertTrue(variant.exists)
+        variant.tap()
+        let v3 = app.buttons["Parakeet v3"]
+        XCTAssertTrue(v3.waitForExistence(timeout: 3))
+        v3.tap()
+        XCTAssertTrue(app.staticTexts["Fast, reliable dictation in 25 languages."].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["model.select.parakeet-v3"].exists)
+        variant.tap()
+        XCTAssertTrue(app.buttons["Parakeet Compact"].waitForExistence(timeout: 3))
+        app.buttons["Parakeet Compact"].tap()
 
         let removeModel = app.buttons["model.remove.parakeet-tdt-ctc-110m"]
         let tabBar = app.buttons["tab.settings"]
-        for _ in 0..<4 {
+        // Short drags without momentum, so the button isn't scrolled past.
+        for _ in 0..<8 {
             if removeModel.exists,
                removeModel.isHittable,
                removeModel.frame.maxY < tabBar.frame.minY {
                 break
             }
-            app.swipeUp()
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
         }
         XCTAssertTrue(removeModel.isHittable)
         XCTAssertTrue(removeModel.isEnabled)
@@ -528,6 +541,16 @@ final class MuesliSmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Remove Download"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["Cancel"].exists)
         app.buttons["Cancel"].tap()
+
+        for _ in 0..<4 where !app.buttons["Cleanup"].isHittable {
+            app.swipeDown()
+        }
+        app.buttons["Cleanup"].tap()
+        XCTAssertTrue(app.otherElements["model.card.cleanup"].waitForExistence(timeout: 3))
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "Cleanup model card"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testVoiceNotePreviewExpandsAndShowsMetadataBadges() {

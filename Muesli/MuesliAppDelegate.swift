@@ -32,6 +32,8 @@ final class MuesliAppDelegate: NSObject, UIApplicationDelegate {
             guard token != .invalid else { throw CancellationError() }
             return { application.endBackgroundTask(token) }
         }
+        // Reconnect to a cleanup model download iOS kept running while the app was closed.
+        _ = CleanupModelDownloader.shared
         // Create/restore CKSyncEngine independently of SwiftUI view ownership so
         // automatic CloudKit push handling is available from process launch.
         let runtime = MuesliCKSyncRuntime.shared
@@ -82,6 +84,10 @@ final class MuesliAppDelegate: NSObject, UIApplicationDelegate {
         handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
+        if identifier == CleanupModelDownloader.sessionIdentifier {
+            CleanupModelDownloader.shared.setBackgroundCompletionHandler(completionHandler)
+            return
+        }
         ModelBackgroundDownloadService.shared.setBackgroundCompletionHandler(completionHandler)
     }
 }

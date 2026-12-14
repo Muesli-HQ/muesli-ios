@@ -26,7 +26,7 @@ enum ParakeetModelLoading {
             encoderFile = nil
             decoderFile = ModelNames.ASR.decoderFile
             jointFile = ModelNames.ASR.jointFile
-        case .v3, .redux:
+        case .v3, .redux, .bark3Clean:
             preprocessorFile = ModelNames.ASR.preprocessorFile
             encoderFile = ModelNames.ASR.encoderFile
             decoderFile = ModelNames.ASR.decoderFile

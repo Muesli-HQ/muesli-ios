@@ -239,6 +239,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
             try installCompletedModel(tx, spec: spec)
             return
         }
+        try Self.ensureBackupExcludedParentIfNeeded(for: spec)
         let stage = tx.stagingDirectory(for: spec.repoRoot)
         for file in tx.manifest.files where !tx.completed.contains(file.localPath) && running[file.localPath] == nil {
             let destination = stage.appendingPathComponent(file.localPath)
@@ -267,6 +268,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
     }
 
     private func installCompletedModel(_ tx: ModelDownloadTransaction, spec: ModelDownloadSpec) throws {
+        try Self.ensureBackupExcludedParentIfNeeded(for: spec)
         let stage = tx.stagingDirectory(for: spec.repoRoot)
         for file in tx.manifest.files { try ModelDownloadManifest.validate(file, at: stage.appendingPathComponent(file.localPath)) }
         transaction?.phase = .installing
@@ -320,6 +322,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
             guard (200..<300).contains(response.statusCode),
                   tx.manifest.source != .mirror || response.url == file.remoteURL else { throw ModelDownloadValidationError.badResponse }
             try ModelDownloadManifest.validate(file, at: location)
+            try Self.ensureBackupExcludedParentIfNeeded(for: spec)
             let destination = tx.stagingDirectory(for: spec.repoRoot).appendingPathComponent(file.localPath)
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
@@ -523,7 +526,26 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
     }
 
 
+    static func excludeDirectoryFromBackup(_ directory: URL) throws {
+        var mutableDirectory = directory
+        try FileManager.default.createDirectory(
+            at: mutableDirectory,
+            withIntermediateDirectories: true
+        )
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try mutableDirectory.setResourceValues(values)
+    }
+
+    private static func ensureBackupExcludedParentIfNeeded(for spec: ModelDownloadSpec) throws {
+        guard spec.model.cohereVariant != nil else { return }
+        try excludeDirectoryFromBackup(spec.repoRoot.deletingLastPathComponent())
+    }
+
     private static func finalizeDownloadedModel(_ model: LocalTranscriptionModel) throws {
+        if let spec = ModelDownloadSpec(model: model) {
+            try ensureBackupExcludedParentIfNeeded(for: spec)
+        }
         if let whisperVariant = model.whisperVariant {
             try WhisperKitTranscriptionRuntime.markDownloadComplete(
                 at: WhisperKitTranscriptionRuntime.modelDirectory(for: whisperVariant)
@@ -662,6 +684,35 @@ struct ModelDownloadSpec: Sendable {
             requiredModels = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
             requiredSupportingFiles = ["parakeet_vocab.json"]
             repoRoot = fluidAudioModelsRoot.appendingPathComponent(model.rawValue, isDirectory: true)
+        case .barkClean:
+            remotePath = "FluidInference/bark-3.0-coreml"
+            subPath = "bark-3.0-clean"
+            requiredModels = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
+            requiredSupportingFiles = ["parakeet_vocab.json", "NOTICE"]
+            repoRoot = fluidAudioModelsRoot.appendingPathComponent("bark-3.0-clean", isDirectory: true)
+        case .nemotronUnified:
+            remotePath = "FluidInference/nemotron-labs-unified-asr-0.6b-coreml"
+            subPath = "coreml"
+            requiredModels = [
+                "nemotron_unified_encoder_int8.mlmodelc",
+                "nemotron_unified_decoder.mlmodelc",
+                "nemotron_unified_joint_decision_single_step.mlmodelc",
+            ]
+            requiredSupportingFiles = ["vocab.json", "metadata.json"]
+            repoRoot = fluidAudioModelsRoot.appendingPathComponent("nemotron-labs-unified-asr-0.6b-coreml", isDirectory: true)
+        case .canary1bV2:
+            remotePath = "FluidInference/canary-1b-v2-coreml"
+            subPath = nil
+            requiredModels = ["Preprocessor.mlmodelc", "EncoderInt4.mlmodelc", "DecoderInt4.mlmodelc", "Projection.mlmodelc"]
+            requiredSupportingFiles = ["vocab.json"]
+            repoRoot = fluidAudioModelsRoot.appendingPathComponent("canary-1b-v2-coreml", isDirectory: true)
+        case .fluidSpeechPro:
+            // MLX weights, not Core ML: no .mlmodelc bundles.
+            remotePath = "FluidVoice-Labs/fluid-speech-pro-mlx"
+            subPath = nil
+            requiredModels = []
+            requiredSupportingFiles = FluidSpeechMLX.files
+            repoRoot = fluidAudioModelsRoot.appendingPathComponent("fluid-speech-pro-mlx", isDirectory: true)
         case .nemotron35:
             remotePath = "FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML"
             subPath = "multilingual/2240ms"
@@ -704,11 +755,32 @@ struct ModelDownloadSpec: Sendable {
             ]
             requiredSupportingFiles = ["config.json", "generation_config.json"]
             repoRoot = WhisperKitTranscriptionRuntime.modelDirectory(for: whisperVariant)
+        case .cohereTranscribe2, .cohereTranscribe2Nano:
+            guard let variant = model.cohereVariant else { return nil }
+            remotePath = variant.repository
+            subPath = nil
+            requiredModels = []
+            requiredSupportingFiles = CohereTranscribeVariant.requiredSupportingFiles
+            repoRoot = fluidAudioModelsRoot
+                .appendingPathComponent("Cohere", isDirectory: true)
+                .appendingPathComponent(variant.cacheFolderName, isDirectory: true)
         }
     }
 
     // Match the macOS validated dense GPU artifact rather than a moving Phonon main.
-    var revision: String { model == .phonon25 ? "a042ef89966d289df295709b58ffdabb50bd2510" : "main" }
+    // The four catalog models use the revisions the Mac validated.
+    var revision: String {
+        switch model {
+        case .phonon25: "a042ef89966d289df295709b58ffdabb50bd2510"
+        case .barkClean: "73b0c0da665d29ea0332e9f0d32da8e26a4cdb38"
+        case .nemotronUnified: "bd13ddde81d3134719c520845346b3252daf3175"
+        case .canary1bV2: "224631d3724c8f34c2d4d99b92e7e26cd6d2f93b"
+        case .fluidSpeechPro: "aeb1d4e43487586b15d86c0a1dd4511e1cf6b7a0"
+        case .cohereTranscribe2: CohereTranscribeVariant.standard.revision
+        case .cohereTranscribe2Nano: CohereTranscribeVariant.nano.revision
+        default: "main"
+        }
+    }
 
     func destinationURL(for localPath: String) -> URL {
         repoRoot.appendingPathComponent(localPath)

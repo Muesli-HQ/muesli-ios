@@ -221,6 +221,86 @@ struct OpenSourceLibrary: Identifiable, Equatable {
             url: URL(string: "https://github.com/argmaxinc/WhisperKit")!
         ),
         OpenSourceLibrary(
+            id: "mlx-swift",
+            name: "MLX Swift and MLX Swift LM",
+            license: "MIT",
+            detail: "Apple's machine learning framework, used to run on-device speech recognition and transcript cleanup.",
+            icon: "cpu",
+            url: URL(string: "https://github.com/ml-explore/mlx-swift-lm")!
+        ),
+        OpenSourceLibrary(
+            id: "swift-transformers",
+            name: "Swift Transformers",
+            license: "Apache 2.0",
+            detail: "Hugging Face's tokenizers for the transcript cleanup model.",
+            icon: "textformat",
+            url: URL(string: "https://github.com/huggingface/swift-transformers")!
+        ),
+        OpenSourceLibrary(
+            id: "qwen35",
+            name: "Qwen3.5 0.8B",
+            license: "Apache 2.0",
+            detail: "Base model for Muesli Cleanup Lite, fine-tuned by Muesli for dictation cleanup.",
+            icon: "wand.and.sparkles",
+            url: URL(string: "https://huggingface.co/Qwen/Qwen3.5-0.8B")!
+        ),
+        OpenSourceLibrary(
+            id: "parakeet-redux",
+            name: "Parakeet Redux",
+            license: "CC BY 4.0",
+            detail: "Speech model by Moondream, converted to Core ML by FluidInference.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/moondream/parakeet-redux")!
+        ),
+        OpenSourceLibrary(
+            id: "phonon-25",
+            name: "Phonon 2.5",
+            license: "CC BY 4.0",
+            detail: "Speech model by Fermion Research, converted to Core ML by Muesli.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/FermionResearch/Phonon-2.5")!
+        ),
+        OpenSourceLibrary(
+            id: "nemotron-unified",
+            name: "NVIDIA Nemotron Labs Unified ASR",
+            license: "OpenMDW 1.1",
+            detail: "Speech model by NVIDIA, converted to Core ML by FluidInference.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/nvidia/nemotron-labs-unified-asr-0.6b")!
+        ),
+        OpenSourceLibrary(
+            id: "fluid-speech-pro",
+            name: "Fluid Speech Pro",
+            license: "CC BY 4.0",
+            detail: "Speech model by FluidVoice, built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-mlx")!
+        ),
+        OpenSourceLibrary(
+            id: "bark-3-clean",
+            name: "Bark 3.0 Clean",
+            license: "CC BY 4.0",
+            detail: "Speech model by Conway Research, converted to Core ML by FluidInference.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/FluidInference/bark-3.0-coreml")!
+        ),
+        OpenSourceLibrary(
+            id: "canary-1b-v2",
+            name: "NVIDIA Canary 1B v2",
+            license: "CC BY 4.0",
+            detail: "Speech model by NVIDIA, converted to Core ML by FluidInference.",
+            icon: "waveform",
+            url: URL(string: "https://huggingface.co/nvidia/canary-1b-v2")!
+        ),
+        OpenSourceLibrary(
+            id: "cohere-transcribe-2",
+            name: "Cohere Transcribe 2",
+            license: "Apache 2.0",
+            detail: "Cohere's multilingual speech recognition models (2B and 450M Nano) across 14 languages.",
+            icon: "waveform.circle",
+            url: URL(string: "https://huggingface.co/CohereLabs")!
+        ),
+        OpenSourceLibrary(
             id: "telemetrydeck",
             name: "TelemetryDeck Swift SDK",
             license: "MIT",

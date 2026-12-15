@@ -238,10 +238,18 @@ final class DictationCoordinator {
     var isTranscriptionModelReady: Bool { modelPreparation.isReady && !isRemovingTranscriptionModel }
 
     var isRemovingTranscriptionModel = false
-    var canRemoveDownloadedModels: Bool {
+    /// Whether `model` can be deleted now. Downloading or loading the active
+    /// model only blocks deleting that model, not the other downloaded ones.
+    func canRemoveDownloadedModel(_ model: LocalTranscriptionModel) -> Bool {
+        guard canRemoveInactiveModels else { return false }
+        guard model == selectedTranscriptionModel else { return true }
+        return !modelPreparation.isPreparing && !isModelPrewarmInProgress
+    }
+
+    /// Nothing is recording or transcribing, so a model that isn't active
+    /// can be deleted.
+    var canRemoveInactiveModels: Bool {
         !isRemovingTranscriptionModel
-            && !modelPreparation.isPreparing
-            && !isModelPrewarmInProgress
             && !isRecording
             && !hasMeetingRecordingInProgress
             && !isMeetingTranscribing
@@ -3036,6 +3044,20 @@ final class DictationCoordinator {
         TranscriptPostProcessor(store: store).process(text)
     }
 
+    /// Cleans a finished voice note with the cleanup model when the user turned
+    /// it on. Keyboard dictation isn't cleaned. Any failure, rejection or
+    /// timeout keeps `text` unchanged.
+    private func cleanUpTranscript(_ text: String, fromKeyboard: Bool) async -> String {
+        guard !fromKeyboard, TranscriptCleanupPreferences.isEnabled(), CleanupModelStore.shared.isReady else { return text }
+        statusText = "Cleaning up"
+        guard let cleaned = await TranscriptCleaner.clean(text, source: "voice_note") else { return text }
+        // The model can respell names, so the user's dictionary has the last
+        // word. `text` already had it applied, so unchanged text skips it.
+        guard cleaned != text, MuesliPreferences.customDictionaryEnabled,
+              let customWords = try? store.customWords(), !customWords.isEmpty else { return cleaned }
+        return CustomWordMatcher.apply(text: cleaned, customWords: customWords)
+    }
+
     func copyToClipboard(_ result: DictationResult) {
         UIPasteboard.general.string = result.text
         clipboardStatusText = "Copied"
@@ -4357,7 +4379,7 @@ final class DictationCoordinator {
     }
 
     func removeDownloadedModel(_ model: LocalTranscriptionModel) async throws {
-        guard canRemoveDownloadedModels else {
+        guard canRemoveDownloadedModel(model) else {
             throw TranscriptionModelRemovalError.modelInUse
         }
 
@@ -4366,6 +4388,10 @@ final class DictationCoordinator {
             refreshDownloadedModels()
             isRemovingTranscriptionModel = false
             publishKeyboardModelCatalog()
+            // A model picked while this one was being deleted couldn't start
+            // preparing then. Does nothing if the active model is ready or
+            // preparing, or is the one just deleted.
+            automaticallyPrepareSelectedModelIfNeeded()
         }
 
         if selectedTranscriptionModel == model {
@@ -4375,6 +4401,9 @@ final class DictationCoordinator {
             modelPrewarmTask = nil
             await engine.unloadModel(model)
         }
+        // A model that isn't active is left to the engine, which replaces it
+        // when it loads the active one. Unloading it here could cancel the
+        // active model's preparation.
 
         try await Task.detached(priority: .userInitiated) {
             try ModelBackgroundDownloadService.removeDownloadedModel(model)
@@ -4493,6 +4522,14 @@ final class DictationCoordinator {
     func ensureModelReadyForRecording() {
         guard modelPreparation.phase == .idle else { return }
         prewarmModelIfNeeded(reason: "recording_surface")
+    }
+
+    /// Loads the cleanup model when the user comes back to Muesli during a
+    /// voice note, since it can't load while the app is in the background.
+    func prewarmCleanupIfRecordingVoiceNote() {
+        guard let activeSession, activeSession.kind == .quickDictation, activeSession.phase == .recording,
+              !isKeyboardHandoffActive else { return }
+        TranscriptCleaner.prewarm()
     }
 
     func prewarmModelIfNeeded(reason: String) {
@@ -5203,6 +5240,7 @@ final class DictationCoordinator {
                         }
                     }
                     statusText = "Recording"
+                    if !deliversToKeyboard { TranscriptCleaner.prewarm() }
                     AppTelemetry.signal("dictation_started", parameters: ["source": source])
                     try store.saveStatus(.init(requestID: request.id, phase: .recording))
                     if deliversToKeyboard {
@@ -5706,7 +5744,7 @@ final class DictationCoordinator {
                     )
                 }
 
-                let text: String
+                let transcribedText: String
                 if realtimeText.isEmpty {
                     let outcome = try await runKeyboardTranscriptionJob(
                         audioURL: audioURL,
@@ -5716,10 +5754,11 @@ final class DictationCoordinator {
                     guard case .completed(let rawText) = outcome else {
                         throw VoiceNoteRetryError.timeout
                     }
-                    text = postProcessTranscript(rawText)
+                    transcribedText = postProcessTranscript(rawText)
                 } else {
-                    text = realtimeText
+                    transcribedText = realtimeText
                 }
+                let text = await cleanUpTranscript(transcribedText, fromKeyboard: startedFromKeyboard)
                 if let currentSession = activeSession ?? session {
                     guard let lifecycleRunnerID,
                           isCurrentVoiceNoteLifecycle(

@@ -298,28 +298,35 @@ enum ModelCatalogState: Equatable {
 /// Provider branding is independent of download and runtime readiness.
 struct TranscriptionModelLogo: View {
     let model: LocalTranscriptionModel
+    var size: CGFloat = 34
 
     var body: some View {
         Group {
             if model.family == .apple {
                 Image(systemName: "apple.logo").font(.title2)
-            } else if model.family == .parakeet || model.family == .nemotron {
-                Image("NvidiaLogo")
+            } else if [.parakeet, .nemotron, .canary, .bark, .fluidVoice].contains(model.family) {
+                Image(model.family == .bark ? "LoyalLogo" : model.family == .fluidVoice ? "FluidVoiceLogo" : "NvidiaLogo")
                     .resizable()
                     .scaledToFit()
                     .padding(4)
                     .background(.white)
             } else if model.family == .phonon {
                 Image(systemName: "waveform").font(.title2)
+            } else if model.family == .cohere {
+                Image("CohereLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .padding(4)
+                    .background(.white)
             } else {
                 OpenAILogoShape()
                     .fill(MuesliTheme.textPrimary)
-                    .frame(width: 25, height: 25)
+                    .frame(width: size * 0.74, height: size * 0.74)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 34, height: 34)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.24))
         .accessibilityHidden(true)
     }
 }

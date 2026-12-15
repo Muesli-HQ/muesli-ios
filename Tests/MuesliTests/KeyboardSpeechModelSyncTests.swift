@@ -132,12 +132,13 @@ final class KeyboardSpeechModelSyncTests: XCTestCase {
         XCTAssertEqual(KeyboardSpeechModelSync.keyboardVersion(for: .parakeetRealtimeEou120m), .eou320)
         XCTAssertEqual(KeyboardSpeechModelSync.keyboardVersion(for: .whisperLargeTurbo), .whisper)
         XCTAssertNil(KeyboardSpeechModelSync.keyboardVersion(for: .appleSpeech), "Apple Speech runs natively, nothing to share")
-        XCTAssertNil(KeyboardSpeechModelSync.keyboardVersion(for: .appleSpeech))
+        XCTAssertNil(KeyboardSpeechModelSync.keyboardVersion(for: .cohereTranscribe2), "Cohere MLX models are host-app only")
+        XCTAssertNil(KeyboardSpeechModelSync.keyboardVersion(for: .cohereTranscribe2Nano), "Cohere MLX models are host-app only")
         let shared = KeyboardSpeechModelSync.makePlan(
-            models: [.appleSpeech],
+            models: [.appleSpeech, .cohereTranscribe2, .cohereTranscribe2Nano],
             isDownloaded: { _ in true }
         )
-        XCTAssertTrue(shared.entries.isEmpty, "Apple Speech has no files to share")
+        XCTAssertTrue(shared.entries.isEmpty, "Host-app-only and system models have no files to share")
     }
 
     func testKeyboardMemoryLimitGate() {

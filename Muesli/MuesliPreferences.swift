@@ -31,7 +31,8 @@ enum MuesliPreferences {
     static let openAIModelKey = "muesli.meetings.summary.openAI.model"
     static let anthropicModelKey = "muesli.meetings.summary.anthropic.model"
     static let chatGPTModelKey = "muesli.meetings.summary.chatGPT.model"
-    static let customLLMBaseURLKey = "muesli.meetings.summary.customLLM.baseURL"
+    static let customLLMURLKey = "muesli.meetings.summary.customLLM.url"
+    static let customLLMFormatKey = "muesli.meetings.summary.customLLM.format"
     static let customLLMModelKey = "muesli.meetings.summary.customLLM.model"
     static let meetingTemplateKey = "muesli.meetings.template"
     static let iCloudSyncEnabledKey = "muesli.sync.icloud.enabled"
@@ -156,8 +157,12 @@ enum MuesliPreferences {
         return trimmedValue
     }
 
-    static var customLLMBaseURL: String {
-        (UserDefaults.standard.string(forKey: customLLMBaseURLKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    static var customLLMURL: String {
+        (UserDefaults.standard.string(forKey: customLLMURLKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static var customLLMFormat: CustomLLMFormat {
+        CustomLLMFormat(rawValue: UserDefaults.standard.string(forKey: customLLMFormatKey) ?? "") ?? .openAI
     }
 
     static func summaryModel(for backend: MeetingSummaryBackend) -> String {
@@ -206,7 +211,7 @@ enum MeetingSummaryBackend: String, CaseIterable, Identifiable {
             "ChatGPT"
         case .openAI: "OpenAI API"
         case .anthropic: "Anthropic"
-        case .customLLM: "Custom server"
+        case .customLLM: "Custom LLM"
         }
     }
 
@@ -241,25 +246,6 @@ enum MeetingSummaryBackend: String, CaseIterable, Identifiable {
         case .anthropic: "claude-sonnet-5-5"
         case .customLLM: ""
         }
-    }
-}
-
-/// An OpenAI-compatible server the user runs or trusts, such as a home server reached over Tailscale.
-enum CustomLLMEndpoint {
-    private static let suffix = "/chat/completions"
-
-    /// Accepts a base URL (`https://host/v1`) or a pasted full path, and returns the chat completions URL.
-    /// Only https is accepted, so keys and transcripts never travel in the clear.
-    static func chatCompletionsURL(from value: String) -> URL? {
-        guard var components = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
-              components.scheme?.lowercased() == "https",
-              let host = components.host, !host.isEmpty
-        else { return nil }
-        var path = components.percentEncodedPath
-        while path.hasSuffix("/") { path.removeLast() }
-        if !path.hasSuffix(suffix) { path += suffix }
-        components.percentEncodedPath = path
-        return components.url
     }
 }
 

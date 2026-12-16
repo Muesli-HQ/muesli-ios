@@ -29,7 +29,7 @@ actor WhisperKitTranscriptionRuntime {
         try ModelSetupStorage.check(at: modelFolder, downloadBytes: 0,
                                     modelBytes: Self.estimatedDownloadBytes(for: variant))
 
-        progress?(0.94, "Optimizing WhisperKit for this \(DeviceKind.name)...")
+        progress?(0.94, "Loading Whisper model...")
         #if DEBUG
         let validationLogging = Bundle.main.bundleIdentifier == "com.phequals7.muesli.ios.dev"
             && ProcessInfo.processInfo.arguments.contains("--muesli-validate-models")
@@ -50,11 +50,34 @@ actor WhisperKitTranscriptionRuntime {
         )
         // This marker certifies downloaded files, not device optimization.
         // Keep completed assets on failure so retrying does not redownload them.
+        // SuspendingClock stops only while the device sleeps, so a gap between awake_s and wall_s marks a
+        // load that straddled a sleep. Time spent in another app while the device was awake counts in both.
+        let loadStart = SuspendingClock.now
+        let wallStart = Date()
         let prepared = try await WhisperKit(configuration)
         try Task.checkCancellation()
         whisperKit = prepared
         loadedVariant = variant
+        Self.recordLoadTimings(
+            variant: variant, kit: prepared,
+            awake: SuspendingClock.now - loadStart, wall: Date().timeIntervalSince(wallStart)
+        )
         progress?(1, "Whisper model ready")
+    }
+
+    /// Without prewarm, WhisperKit leaves its specialization timings at zero and counts the Neural Engine compile
+    /// in the load times. That compile is slow when the system's cache for this model is cold (after a reboot, an
+    /// OS update or a cache purge) and near zero when it is warm, so large load times mark a cold cache.
+    private static func recordLoadTimings(variant: String, kit: WhisperKit, awake: Duration, wall: TimeInterval) {
+        let timings = kit.currentTimings
+        func seconds(_ value: Double) -> String { String(format: "%.2f", value) }
+        KeyboardDiagnosticsLog.record("whisper.loaded", [
+            "variant": variant,
+            "awake_s": seconds(Double(awake.components.seconds) + Double(awake.components.attoseconds) / 1e18),
+            "wall_s": seconds(wall),
+            "encoder_load_s": seconds(timings.encoderLoadTime),
+            "decoder_load_s": seconds(timings.decoderLoadTime),
+        ])
     }
 
     func transcribe(audioURL: URL) async throws -> String {

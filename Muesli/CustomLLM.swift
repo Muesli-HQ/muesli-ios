@@ -225,3 +225,58 @@ struct CustomLLMSettings: Equatable {
     var format = CustomLLMFormat.openAI
     var headers: [CustomLLMRequestHeader] = []
 }
+
+/// Unsaved Custom LLM settings. Settings edits this draft and writes it only when the user taps Save,
+/// because the endpoint, format, key, headers and model only make sense together.
+struct CustomLLMDraft: Equatable {
+    var url = ""
+    var format = CustomLLMFormat.openAI
+    var apiKey = ""
+    var headers: [CustomLLMRequestHeader] = []
+    var model = ""
+
+    static func stored() -> Self {
+        Self(url: MuesliPreferences.customLLMURL, format: MuesliPreferences.customLLMFormat,
+             apiKey: MeetingSummaryClient.storedAPIKey(for: .customLLM),
+             headers: MeetingSummaryClient.storedCustomLLMHeaders(),
+             model: MuesliPreferences.summaryModel(for: .customLLM))
+    }
+
+    /// What still has to be filled in before Save is allowed, in the order the fields appear.
+    var saveBlocker: String? {
+        if CustomLLMEndpoint.url(from: url, format: format) == nil { return "Enter an HTTPS endpoint." }
+        if format.requiresAPIKey && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Enter an API key for \(format.label)."
+        }
+        do { _ = try CustomLLMRequestHeaders.validated(headers) } catch { return error.localizedDescription }
+        if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a model." }
+        return nil
+    }
+
+    /// The draft as it will be stored: trimmed, with blank header rows dropped.
+    var normalized: Self {
+        Self(url: url.trimmingCharacters(in: .whitespacesAndNewlines), format: format,
+             apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+             headers: headers.filter {
+                 !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !$0.value.isEmpty
+             }.map { CustomLLMRequestHeader(id: $0.id, name: $0.name.trimmingCharacters(in: .whitespacesAndNewlines), value: $0.value) },
+             model: model.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Compares what would be stored, so trailing spaces or an empty header row don't count as a change.
+    func hasChanges(from saved: Self) -> Bool {
+        let a = normalized, b = saved.normalized
+        return a.url != b.url || a.format != b.format || a.apiKey != b.apiKey || a.model != b.model
+            || a.headers.map { [$0.name, $0.value] } != b.headers.map { [$0.name, $0.value] }
+    }
+
+    /// Writes the Keychain items first, so a Keychain failure leaves the stored settings untouched.
+    func save(defaults: UserDefaults = .standard) throws {
+        let value = normalized
+        try MeetingSummaryClient.saveAPIKey(value.apiKey, for: .customLLM)
+        try MeetingSummaryClient.saveCustomLLMHeaders(value.headers)
+        defaults.set(value.url, forKey: MuesliPreferences.customLLMURLKey)
+        defaults.set(value.format.rawValue, forKey: MuesliPreferences.customLLMFormatKey)
+        defaults.set(value.model, forKey: MuesliPreferences.customLLMModelKey)
+    }
+}

@@ -199,3 +199,54 @@ final class CustomLLMRedactionTests: XCTestCase {
         XCTAssertEqual(MeetingSummaryClient.redacted("model not found", secrets: ["", "  ", "a", "not"]), "model not found")
     }
 }
+
+final class CustomLLMDraftTests: XCTestCase {
+    private let complete = CustomLLMDraft(url: "https://studio.example.ts.net/v1", model: "qwen")
+
+    func testSaveIsBlockedUntilTheRequiredFieldsAreFilledInFieldOrder() {
+        XCTAssertEqual(CustomLLMDraft().saveBlocker, "Enter an HTTPS endpoint.")
+        XCTAssertEqual(CustomLLMDraft(url: "http://studio.example.ts.net/v1", model: "m").saveBlocker,
+                       "Enter an HTTPS endpoint.")
+        XCTAssertEqual(CustomLLMDraft(url: "https://studio.example.ts.net/v1").saveBlocker, "Enter a model.")
+        XCTAssertEqual(CustomLLMDraft(url: "https://gateway.example", format: .anthropic, model: "m").saveBlocker,
+                       "Enter an API key for Anthropic Messages.")
+        var badHeader = complete
+        badHeader.headers = [CustomLLMRequestHeader(name: "Authorization", value: "x")]
+        XCTAssertEqual(badHeader.saveBlocker, "Authorization is managed by Muesli and cannot be overridden.")
+        XCTAssertNil(complete.saveBlocker)
+        XCTAssertNil(CustomLLMDraft(url: "https://gateway.example", format: .anthropic, apiKey: "k", model: "m").saveBlocker)
+    }
+
+    func testWhitespaceAndBlankHeaderRowsAreNotUnsavedChanges() {
+        var edited = complete
+        edited.url = "  https://studio.example.ts.net/v1 "
+        edited.model = "qwen\n"
+        edited.headers = [CustomLLMRequestHeader()]
+        XCTAssertFalse(edited.hasChanges(from: complete))
+    }
+
+    func testRealEditsAreUnsavedChanges() {
+        for change in [
+            { (d: inout CustomLLMDraft) in d.url = "https://other.example/v1" },
+            { (d: inout CustomLLMDraft) in d.format = .anthropic },
+            { (d: inout CustomLLMDraft) in d.apiKey = "k" },
+            { (d: inout CustomLLMDraft) in d.model = "llama" },
+            { (d: inout CustomLLMDraft) in d.headers = [CustomLLMRequestHeader(name: "X-Route", value: "lan")] },
+        ] {
+            var edited = complete
+            change(&edited)
+            XCTAssertTrue(edited.hasChanges(from: complete))
+        }
+    }
+
+    func testNormalizedTrimsFieldsAndDropsBlankHeaderRows() {
+        let draft = CustomLLMDraft(url: " https://h.example/v1 ", apiKey: " k ",
+                                   headers: [CustomLLMRequestHeader(name: " X-A ", value: "v"), CustomLLMRequestHeader()],
+                                   model: " m ")
+        let value = draft.normalized
+        XCTAssertEqual(value.url, "https://h.example/v1")
+        XCTAssertEqual(value.apiKey, "k")
+        XCTAssertEqual(value.model, "m")
+        XCTAssertEqual(value.headers.map(\.name), ["X-A"])
+    }
+}

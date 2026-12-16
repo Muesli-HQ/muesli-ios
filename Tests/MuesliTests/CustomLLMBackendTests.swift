@@ -185,3 +185,17 @@ final class CustomLLMBackendTests: XCTestCase {
         }
     }
 }
+
+final class CustomLLMRedactionTests: XCTestCase {
+    func testServerErrorTextLosesTheKeyHeaderValuesAndEndpoint() {
+        let body = "bad key sk-live-123456 for https://studio.example.ts.net/v1/chat/completions (studio.example.ts.net) token=hdr-secret-99"
+        let text = MeetingSummaryClient.redacted(body, secrets: [
+            "sk-live-123456", "https://studio.example.ts.net/v1/chat/completions", "studio.example.ts.net", "hdr-secret-99",
+        ])
+        XCTAssertEqual(text, "bad key [redacted] for [redacted] ([redacted]) token=[redacted]")
+    }
+
+    func testRedactionSkipsEmptyAndVeryShortValues() {
+        XCTAssertEqual(MeetingSummaryClient.redacted("model not found", secrets: ["", "  ", "a", "not"]), "model not found")
+    }
+}

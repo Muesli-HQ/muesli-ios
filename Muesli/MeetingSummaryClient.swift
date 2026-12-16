@@ -53,7 +53,7 @@ enum MeetingSummaryClient {
     static func saveAPIKey(_ apiKey: String, for backend: MeetingSummaryBackend) throws {
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let account = "\(backend.rawValue)_api_key"
-        if trimmed.isEmpty { keychain.delete(account: account) }
+        if trimmed.isEmpty { try keychain.delete(account: account) }
         else { try keychain.set(trimmed, for: account) }
     }
 
@@ -69,7 +69,7 @@ enum MeetingSummaryClient {
 
     static func saveCustomLLMHeaders(_ headers: [CustomLLMRequestHeader]) throws {
         guard !headers.isEmpty else {
-            keychain.delete(account: customLLMHeadersAccount)
+            try keychain.delete(account: customLLMHeadersAccount)
             return
         }
         let data = try JSONEncoder().encode(headers)
@@ -212,12 +212,15 @@ enum MeetingSummaryClient {
         } catch {
             throw MeetingSummaryError.backendFailed(backend: label, statusCode: nil, message: error.localizedDescription)
         }
+        // A server may echo the key, a header or its own address in an error body. That text is shown and
+        // saved with the meeting, so these values are blanked out of it.
+        let secrets = [apiKey, settings.url, url.absoluteString, url.host ?? ""] + Array(extraHeaders.values)
 
         switch format {
         case .openAI:
             return try await callChatCompletions(url: url, backend: label, apiKey: apiKey, model: model,
                 systemPrompt: systemPrompt, userPrompt: userPrompt, maxTokens: maxTokens,
-                extraHeaders: extraHeaders, waitsForConnectivity: true)
+                extraHeaders: extraHeaders, waitsForConnectivity: true, redacting: secrets)
         case .anthropic:
             let request = try anthropicMessagesRequest(url: url, model: model, apiKey: apiKey,
                 systemPrompt: systemPrompt, userPrompt: userPrompt, maxTokens: maxTokens, extraHeaders: extraHeaders)
@@ -226,7 +229,7 @@ enum MeetingSummaryClient {
                 defer { session.invalidateAndCancel() }
                 let (data, response) = try await session.data(for: request)
                 try Task.checkCancellation()
-                try validateHTTPResponse(response, data: data, backend: label)
+                try validateHTTPResponse(response, data: data, backend: label, redacting: secrets)
                 return try anthropicText(data, label: label)
             } catch {
                 try Task.checkCancellation()
@@ -356,7 +359,8 @@ enum MeetingSummaryClient {
         userPrompt: String,
         maxTokens: Int,
         extraHeaders: [String: String],
-        waitsForConnectivity: Bool = false
+        waitsForConnectivity: Bool = false,
+        redacting secrets: [String] = []
     ) async throws -> String {
         let request = try chatCompletionsRequest(url: url, apiKey: apiKey, model: model,
             systemPrompt: systemPrompt, userPrompt: userPrompt, extraHeaders: extraHeaders)
@@ -367,7 +371,7 @@ enum MeetingSummaryClient {
             defer { session.invalidateAndCancel() }
             let (data, response) = try await session.data(for: request)
             try Task.checkCancellation()
-            try validateHTTPResponse(response, data: data, backend: backend)
+            try validateHTTPResponse(response, data: data, backend: backend, redacting: secrets)
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let text = extractChatCompletionsText(from: json),
                   !text.isEmpty else {
@@ -431,7 +435,8 @@ enum MeetingSummaryClient {
         return try stream.result()
     }
 
-    private static func validateHTTPResponse(_ response: URLResponse, data: Data, backend: String) throws {
+    private static func validateHTTPResponse(_ response: URLResponse, data: Data, backend: String,
+                                             redacting secrets: [String] = []) throws {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw MeetingSummaryError.backendFailed(backend: backend, statusCode: nil, message: "Invalid server response.")
         }
@@ -442,8 +447,18 @@ enum MeetingSummaryClient {
             throw MeetingSummaryError.backendFailed(
                 backend: backend,
                 statusCode: httpResponse.statusCode,
-                message: String(message.prefix(800))
+                message: String(redacted(message, secrets: secrets).prefix(800))
             )
+        }
+    }
+
+    /// Replaces each secret with a placeholder before the text is shown or saved. Redacts before any
+    /// truncation, and longest first, so a URL is removed whole rather than leaving its path around a
+    /// redacted host. Values under 4 characters are skipped; they would mangle ordinary words.
+    static func redacted(_ text: String, secrets: [String]) -> String {
+        let values = Set(secrets.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 4 })
+        return values.sorted { $0.count > $1.count }.reduce(text) {
+            $0.replacingOccurrences(of: $1, with: "[redacted]")
         }
     }
 

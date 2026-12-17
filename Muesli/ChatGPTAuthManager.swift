@@ -6,7 +6,7 @@ import Foundation
 protocol ChatGPTCredentialStore {
     func string(for account: String) throws -> String?
     func set(_ value: String, for account: String) throws
-    func delete(account: String)
+    func delete(account: String) throws
 }
 extension KeychainStore: ChatGPTCredentialStore {}
 
@@ -155,8 +155,8 @@ final class ChatGPTAuthManager {
         refreshTask?.cancel()
         refreshTask = nil
         refreshID = nil
-        store.delete(account: "session")
-        Self.legacyAccounts.forEach { store.delete(account: $0) }
+        try? store.delete(account: "session")
+        Self.legacyAccounts.forEach { try? store.delete(account: $0) }
     }
 
     func validAccessToken() async throws -> (token: String, accountId: String) {
@@ -208,7 +208,7 @@ final class ChatGPTAuthManager {
     private func saveTokens(_ tokens: ChatGPTTokens) throws {
         let data = try JSONEncoder().encode(tokens)
         try store.set(String(decoding: data, as: UTF8.self), for: "session")
-        Self.legacyAccounts.forEach { store.delete(account: $0) }
+        Self.legacyAccounts.forEach { try? store.delete(account: $0) }
     }
 
     private func request(path: String, body: [String: String]) async throws -> Data {

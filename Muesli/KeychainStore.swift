@@ -64,13 +64,18 @@ struct KeychainStore {
         throw KeychainStoreError.unhandledStatus(status)
     }
 
-    func delete(account: String) {
+    /// Throws when the item could not be removed, so a "cleared" setting never silently keeps its old value.
+    /// A missing item already counts as deleted.
+    func delete(account: String) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecUseDataProtectionKeychain as String: true,
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainStoreError.unhandledStatus(status)
+        }
     }
 }

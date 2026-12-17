@@ -270,13 +270,40 @@ struct CustomLLMDraft: Equatable {
             || a.headers.map { [$0.name, $0.value] } != b.headers.map { [$0.name, $0.value] }
     }
 
-    /// Writes the Keychain items first, so a Keychain failure leaves the stored settings untouched.
-    func save(defaults: UserDefaults = .standard) throws {
+    /// Saves all of the draft or none of it. The key and headers are written first; if either Keychain
+    /// write fails, both are put back to their previous values and the endpoint, format and model are
+    /// left alone. Otherwise a new key could be sent to the old server on the next summary.
+    func save(defaults: UserDefaults = .standard, secrets: CustomLLMSecretStore = .keychain) throws {
         let value = normalized
-        try MeetingSummaryClient.saveAPIKey(value.apiKey, for: .customLLM)
-        try MeetingSummaryClient.saveCustomLLMHeaders(value.headers)
+        let previousKey = secrets.loadAPIKey()
+        let previousHeaders = secrets.loadHeaders()
+        do {
+            try secrets.saveAPIKey(value.apiKey)
+            try secrets.saveHeaders(value.headers)
+        } catch {
+            try? secrets.saveAPIKey(previousKey)
+            try? secrets.saveHeaders(previousHeaders)
+            throw error
+        }
         defaults.set(value.url, forKey: MuesliPreferences.customLLMURLKey)
         defaults.set(value.format.rawValue, forKey: MuesliPreferences.customLLMFormatKey)
         defaults.set(value.model, forKey: MuesliPreferences.customLLMModelKey)
+    }
+}
+
+/// Where the Custom LLM key and headers live. Tests swap in a store whose writes can fail.
+struct CustomLLMSecretStore {
+    var loadAPIKey: () -> String
+    var saveAPIKey: (String) throws -> Void
+    var loadHeaders: () -> [CustomLLMRequestHeader]
+    var saveHeaders: ([CustomLLMRequestHeader]) throws -> Void
+
+    static var keychain: CustomLLMSecretStore {
+        CustomLLMSecretStore(
+            loadAPIKey: { MeetingSummaryClient.storedAPIKey(for: .customLLM) },
+            saveAPIKey: { try MeetingSummaryClient.saveAPIKey($0, for: .customLLM) },
+            loadHeaders: { MeetingSummaryClient.storedCustomLLMHeaders() },
+            saveHeaders: { try MeetingSummaryClient.saveCustomLLMHeaders($0) }
+        )
     }
 }

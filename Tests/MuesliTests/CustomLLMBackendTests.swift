@@ -250,3 +250,67 @@ final class CustomLLMDraftTests: XCTestCase {
         XCTAssertEqual(value.headers.map(\.name), ["X-A"])
     }
 }
+
+final class CustomLLMDraftSaveTests: XCTestCase {
+    private struct WriteFailed: Error {}
+
+    /// An in-memory secret store whose header write can be made to fail.
+    private final class Secrets {
+        var apiKey = "old-key"
+        var headers = [CustomLLMRequestHeader(name: "X-Old", value: "1")]
+        var failHeaderWrite = false
+
+        var store: CustomLLMSecretStore {
+            CustomLLMSecretStore(
+                loadAPIKey: { self.apiKey },
+                saveAPIKey: { self.apiKey = $0 },
+                loadHeaders: { self.headers },
+                saveHeaders: {
+                    if self.failHeaderWrite { throw WriteFailed() }
+                    self.headers = $0
+                })
+        }
+    }
+
+    private func makeDefaults() -> UserDefaults {
+        let suite = "CustomLLMDraftSaveTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        defaults.set("https://old.example/v1", forKey: MuesliPreferences.customLLMURLKey)
+        defaults.set("old-model", forKey: MuesliPreferences.customLLMModelKey)
+        return defaults
+    }
+
+    private let draft = CustomLLMDraft(url: "https://new.example/v1", apiKey: "new-key",
+                                       headers: [CustomLLMRequestHeader(name: "X-New", value: "2")], model: "new-model")
+
+    func testAFailedHeaderWriteRestoresTheOldKeyAndKeepsTheOldServer() {
+        let secrets = Secrets()
+        secrets.failHeaderWrite = true
+        let defaults = makeDefaults()
+        XCTAssertThrowsError(try draft.save(defaults: defaults, secrets: secrets.store))
+        XCTAssertEqual(secrets.apiKey, "old-key")
+        XCTAssertEqual(secrets.headers.map(\.name), ["X-Old"])
+        XCTAssertEqual(defaults.string(forKey: MuesliPreferences.customLLMURLKey), "https://old.example/v1")
+        XCTAssertEqual(defaults.string(forKey: MuesliPreferences.customLLMModelKey), "old-model")
+    }
+
+    func testASuccessfulSaveWritesEveryField() throws {
+        let secrets = Secrets()
+        let defaults = makeDefaults()
+        try draft.save(defaults: defaults, secrets: secrets.store)
+        XCTAssertEqual(secrets.apiKey, "new-key")
+        XCTAssertEqual(secrets.headers.map(\.name), ["X-New"])
+        XCTAssertEqual(defaults.string(forKey: MuesliPreferences.customLLMURLKey), "https://new.example/v1")
+        XCTAssertEqual(defaults.string(forKey: MuesliPreferences.customLLMModelKey), "new-model")
+        XCTAssertEqual(defaults.string(forKey: MuesliPreferences.customLLMFormatKey), "openai")
+    }
+
+    func testReloadedHeadersWithNewIdsAreNotAnUnsavedChange() {
+        let saved = CustomLLMDraft(url: "https://h.example/v1", headers: [CustomLLMRequestHeader(name: "X-A", value: "1")], model: "m")
+        var reloaded = saved
+        reloaded.headers = [CustomLLMRequestHeader(name: "X-A", value: "1")]
+        XCTAssertNotEqual(reloaded, saved)
+        XCTAssertFalse(reloaded.hasChanges(from: saved))
+    }
+}

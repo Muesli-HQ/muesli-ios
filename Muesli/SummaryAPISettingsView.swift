@@ -41,7 +41,10 @@ struct SummaryAPISettingsView: View {
             guard backend != .customLLM else { return }
             UserDefaults.standard.set(value, forKey: backend.modelPreferenceKey)
         }
-        .onChange(of: customDraft) { _, _ in showsSavedConfirmation = false }
+        // Reloading after Save gives headers new ids, so compare stored values, not draft identity.
+        .onChange(of: customDraft) { _, _ in
+            if hasUnsavedChanges { showsSavedConfirmation = false }
+        }
     }
 
     private var hasUnsavedChanges: Bool { customDraft.hasChanges(from: customSaved) }

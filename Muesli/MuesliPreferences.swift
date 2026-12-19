@@ -137,10 +137,11 @@ enum MuesliPreferences {
         ) ?? .openRouter
     }
 
-    static var meetingTemplate: MeetingTemplatePreset {
-        MeetingTemplatePreset(
-            rawValue: UserDefaults.standard.string(forKey: meetingTemplateKey) ?? ""
-        ) ?? .general
+    static var meetingTemplate: MeetingTemplateChoice {
+        MeetingTemplateChoice.resolve(
+            UserDefaults.standard.string(forKey: meetingTemplateKey) ?? "",
+            syncedTemplates: MeetingTemplateChoice.loadSyncedTemplates()
+        )
     }
 
     static var openRouterModel: String {
@@ -294,6 +295,51 @@ struct SummaryModelPreset: Identifiable, Hashable {
 
         let presets = backend.presets
         return presets.contains(where: { $0.id == trimmedModel }) ? trimmedModel : "custom"
+    }
+}
+
+/// A template the summary can follow: one that ships with the app, or a custom
+/// template synced from the Mac. Its `id` is the value stored in preferences.
+struct MeetingTemplateChoice: Identifiable, Equatable {
+    static let syncedPrefix = "mac:"
+    static let general = MeetingTemplateChoice(preset: .general)
+
+    let id: String
+    let label: String
+    let detail: String
+    let instructions: String
+    let isFromMac: Bool
+
+    init(preset: MeetingTemplatePreset) {
+        id = preset.rawValue
+        label = preset.label
+        detail = preset.detail
+        instructions = preset.instructions
+        isFromMac = false
+    }
+
+    init(synced template: SyncedMeetingTemplate) {
+        id = Self.syncedPrefix + template.id
+        label = template.name
+        detail = "From your Mac"
+        instructions = template.prompt
+        isFromMac = true
+    }
+
+    /// Telemetry never carries a template's name or id.
+    var telemetryValue: String { isFromMac ? "mac_custom" : id }
+
+    static func available(syncedTemplates: [SyncedMeetingTemplate]) -> [MeetingTemplateChoice] {
+        MeetingTemplatePreset.allCases.map(Self.init(preset:)) + syncedTemplates.map(Self.init(synced:))
+    }
+
+    /// Falls back to the general preset when a Mac template was deleted.
+    static func resolve(_ selection: String, syncedTemplates: [SyncedMeetingTemplate]) -> MeetingTemplateChoice {
+        available(syncedTemplates: syncedTemplates).first { $0.id == selection } ?? .general
+    }
+
+    static func loadSyncedTemplates() -> [SyncedMeetingTemplate] {
+        (try? SharedStore().syncedMeetingTemplates()) ?? []
     }
 }
 

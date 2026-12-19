@@ -16,20 +16,27 @@ struct DictionaryView: View {
 }
 
 struct DictionarySettingsContent: View {
+    /// Called after a word or shortcut is added or deleted here, so it can sync.
+    var onEntriesChanged: () -> Void = {}
     @AppStorage(MuesliPreferences.fillerWordRemovalKey) private var fillerWordRemoval = true
     @AppStorage(MuesliPreferences.customDictionaryKey) private var customDictionary = true
     @State private var customWords: [CustomWord] = []
+    @State private var selectedKind: CustomWord.Kind = .vocabulary
     @State private var newWord = ""
     @State private var newReplacement = ""
     @State private var dictionaryError: String?
 
     var body: some View {
+        // No title here: the Settings page already shows "Vocabulary" above this.
         VStack(alignment: .leading, spacing: MuesliTheme.spacing20) {
-            header
             cleanupPanel
             dictionaryPanel
         }
         .onAppear(perform: loadCustomWords)
+        // Words and shortcuts can arrive from the Mac through iCloud sync.
+        .onReceive(NotificationCenter.default.publisher(for: .muesliCKSyncRemoteChanges)) { _ in
+            loadCustomWords()
+        }
         .onChange(of: fillerWordRemoval) { _, _ in mirrorForKeyboard() }
         .onChange(of: customDictionary) { _, _ in mirrorForKeyboard() }
     }
@@ -41,18 +48,6 @@ struct DictionarySettingsContent: View {
             fillerWordRemoval: fillerWordRemoval,
             customDictionary: customDictionary
         )
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-            Text("Dictionary")
-                .font(MuesliTheme.title1())
-                .foregroundStyle(MuesliTheme.textPrimary)
-            Text("Tune post-processing for names, brands, acronyms, and repeated transcription mistakes.")
-                .font(MuesliTheme.callout())
-                .foregroundStyle(MuesliTheme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 
     private var cleanupPanel: some View {
@@ -67,7 +62,7 @@ struct DictionarySettingsContent: View {
                 Divider().overlay(MuesliTheme.surfaceBorder)
                 DictionaryToggleRow(
                     icon: "character.book.closed",
-                    title: "Use Custom Dictionary",
+                    title: "Use Vocabulary",
                     detail: "Apply your word and phrase corrections after local transcription.",
                     isOn: $customDictionary
                 )
@@ -79,46 +74,47 @@ struct DictionarySettingsContent: View {
     private var dictionaryPanel: some View {
         MuesliSurface {
             VStack(alignment: .leading, spacing: MuesliTheme.spacing16) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-                        Text("Custom Words")
-                            .font(MuesliTheme.title3())
-                            .foregroundStyle(MuesliTheme.textPrimary)
-                        Text("\(customWords.count) saved")
-                            .font(MuesliTheme.caption())
-                            .foregroundStyle(MuesliTheme.textTertiary)
-                    }
-
-                    Spacer()
+                Picker("Entry type", selection: $selectedKind) {
+                    Text("Words").tag(CustomWord.Kind.vocabulary)
+                    Text("Shortcuts").tag(CustomWord.Kind.shortcut)
                 }
+                .pickerStyle(.segmented)
+
+                Text(savedCountText)
+                    .font(MuesliTheme.caption())
+                    .foregroundStyle(MuesliTheme.textTertiary)
 
                 VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
-                    TextField("Word or phrase", text: $newWord)
+                    TextField(selectedKind == .shortcut ? "When I say" : "Word or phrase", text: $newWord)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textFieldStyle(.roundedBorder)
-                    TextField("Replace with (optional)", text: $newReplacement)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .textFieldStyle(.roundedBorder)
+                    if selectedKind == .shortcut {
+                        TextField("Insert", text: $newReplacement, axis: .vertical)
+                            .lineLimit(1...4)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder)
+                    } else {
+                        TextField("Often heard as (optional)", text: $newReplacement)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder)
+                    }
                     Button {
                         addCustomWord()
                     } label: {
-                        Label("Add Dictionary Entry", systemImage: "plus")
+                        Label(selectedKind == .shortcut ? "Add Shortcut" : "Add Word", systemImage: "plus")
                             .font(MuesliTheme.headline())
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
                             .foregroundStyle(.white)
-                            .background(
-                                newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? MuesliTheme.surfacePrimary
-                                    : MuesliTheme.accent
-                            )
+                            .background(canAdd ? MuesliTheme.accent : MuesliTheme.surfacePrimary)
                             .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
                             .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
                     }
                     .buttonStyle(.plain)
-                    .disabled(newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canAdd)
                 }
 
                 if let dictionaryError {
@@ -127,11 +123,11 @@ struct DictionarySettingsContent: View {
                         .foregroundStyle(MuesliTheme.destructive)
                 }
 
-                if customWords.isEmpty {
+                if visibleWords.isEmpty {
                     emptyState
                 } else {
                     LazyVStack(spacing: MuesliTheme.spacing8) {
-                        ForEach(customWords) { customWord in
+                        ForEach(visibleWords) { customWord in
                             CustomWordRow(customWord: customWord) {
                                 removeCustomWord(id: customWord.id)
                             }
@@ -143,15 +139,29 @@ struct DictionarySettingsContent: View {
         }
     }
 
+    private var visibleWords: [CustomWord] {
+        customWords.filter { $0.kind == selectedKind }
+    }
+
+    private var savedCountText: String {
+        let count = visibleWords.count
+        if selectedKind == .shortcut {
+            return count == 1 ? "1 shortcut" : "\(count) shortcuts"
+        }
+        return count == 1 ? "1 word" : "\(count) words"
+    }
+
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
-            Image(systemName: "character.book.closed")
+            Image(systemName: selectedKind == .shortcut ? "text.insert" : "character.book.closed")
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(MuesliTheme.accent)
-            Text("No custom entries yet")
+            Text(selectedKind == .shortcut ? "No shortcuts yet" : "No words yet")
                 .font(MuesliTheme.headline())
                 .foregroundStyle(MuesliTheme.textPrimary)
-            Text("Add terms like product names, people, acronyms, or phrases that the model often mishears.")
+            Text(selectedKind == .shortcut
+                 ? "Say a short phrase and Muesli types the longer text, like an address or a sign-off."
+                 : "Add terms like product names, people, acronyms, or phrases that the model often mishears.")
                 .font(MuesliTheme.body())
                 .foregroundStyle(MuesliTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -171,21 +181,62 @@ struct DictionarySettingsContent: View {
         }
     }
 
-    private func addCustomWord() {
-        let trimmedWord = newWord.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedWord.isEmpty else { return }
+    private var canAdd: Bool {
+        let hasWord = !newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard selectedKind == .shortcut else { return hasWord }
+        return hasWord && !newReplacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
-        let trimmedReplacement = newReplacement.trimmingCharacters(in: .whitespacesAndNewlines)
-        let entry = CustomWord(
-            word: trimmedWord,
-            replacement: trimmedReplacement.isEmpty ? nil : trimmedReplacement
-        )
+    private func addCustomWord() {
+        guard canAdd else { return }
+        let trimmedWord = newWord.trimmingCharacters(in: .whitespacesAndNewlines)
+        // One entry per word or shortcut trigger, matched the way sync matches duplicates.
+        let key = SettingsSyncContract.vocabularyMergeKey(kind: selectedKind, word: trimmedWord)
+        if let existing = customWords.first(where: { SettingsSyncContract.vocabularyMergeKey(kind: $0.kind, word: $0.word) == key }) {
+            addHeardAs(to: existing, displayName: trimmedWord)
+            return
+        }
+        let entry: CustomWord
+        if selectedKind == .shortcut {
+            // A shortcut's expansion is inserted exactly as typed.
+            entry = CustomWord(word: trimmedWord, replacement: newReplacement, kind: .shortcut)
+        } else {
+            let heardAs = newReplacement.trimmingCharacters(in: .whitespacesAndNewlines)
+            entry = CustomWord(word: trimmedWord, aliases: heardAs.isEmpty ? [] : [heardAs], kind: .vocabulary)
+        }
 
         do {
             try SharedStore().addCustomWord(entry)
             newWord = ""
             newReplacement = ""
             loadCustomWords()
+            onEntriesChanged()
+        } catch {
+            dictionaryError = error.localizedDescription
+        }
+    }
+
+    /// There is no edit screen here, so a new "heard as" for an existing word is
+    /// added to that word. Anything else would only create a duplicate.
+    private func addHeardAs(to existing: CustomWord, displayName: String) {
+        let heardAs = newReplacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isNewHeardAs = selectedKind == .vocabulary && !heardAs.isEmpty
+            && heardAs.caseInsensitiveCompare(existing.word) != .orderedSame
+            && !existing.aliases.contains { $0.caseInsensitiveCompare(heardAs) == .orderedSame }
+        guard isNewHeardAs else {
+            dictionaryError = selectedKind == .shortcut
+                ? "You already have a shortcut for \u{201C}\(displayName)\u{201D}."
+                : "\u{201C}\(displayName)\u{201D} is already in your words."
+            return
+        }
+        var updated = existing
+        updated.aliases.append(heardAs)
+        do {
+            try SharedStore().updateCustomWord(updated)
+            newWord = ""
+            newReplacement = ""
+            loadCustomWords()
+            onEntriesChanged()
         } catch {
             dictionaryError = error.localizedDescription
         }
@@ -195,6 +246,7 @@ struct DictionarySettingsContent: View {
         do {
             try SharedStore().removeCustomWord(id: id)
             loadCustomWords()
+            onEntriesChanged()
         } catch {
             dictionaryError = error.localizedDescription
         }
@@ -258,7 +310,7 @@ private struct CustomWordRow: View {
                     .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.destructive)
             }
             .buttonStyle(MuesliPressableButtonStyle())
-            .accessibilityLabel("Delete dictionary entry")
+            .accessibilityLabel("Delete vocabulary entry")
         }
         .padding(MuesliTheme.spacing12)
         .background(MuesliTheme.surfacePrimary)
@@ -266,6 +318,13 @@ private struct CustomWordRow: View {
     }
 
     private var subtitle: String {
+        if customWord.kind == .shortcut {
+            let expansion = (customWord.replacement ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return expansion.isEmpty ? "Shortcut: removes this phrase" : "Shortcut: inserts \(expansion)"
+        }
+        if !customWord.aliases.isEmpty {
+            return "Also heard as \(customWord.aliases.joined(separator: ", "))"
+        }
         guard let replacement = customWord.replacement,
               !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               replacement != customWord.word else {

@@ -18,8 +18,10 @@ struct MeetingsView: View {
     @AppStorage(MuesliPreferences.iCloudSyncEnabledKey) private var iCloudSyncEnabled = false
     @AppStorage(MuesliPreferences.meetingTemplateKey) private var selectedMeetingTemplate = MeetingTemplatePreset.general.rawValue
 
-    private var meetingTemplate: MeetingTemplatePreset {
-        MeetingTemplatePreset(rawValue: selectedMeetingTemplate) ?? .general
+    @State private var syncedTemplates = MeetingTemplateChoice.loadSyncedTemplates()
+
+    private var meetingTemplate: MeetingTemplateChoice {
+        MeetingTemplateChoice.resolve(selectedMeetingTemplate, syncedTemplates: syncedTemplates)
     }
 
     private var meetingBrowserState: MeetingBrowserState {
@@ -252,14 +254,14 @@ struct MeetingsView: View {
 
     private var meetingTemplatePicker: some View {
         Menu {
-            ForEach(MeetingTemplatePreset.allCases) { template in
+            ForEach(MeetingTemplateChoice.available(syncedTemplates: syncedTemplates)) { template in
                 Button {
-                    selectedMeetingTemplate = template.rawValue
+                    selectedMeetingTemplate = template.id
                     AppTelemetry.signal("meeting_template_selected", parameters: [
-                        "template": template.rawValue
+                        "template": template.telemetryValue
                     ])
                 } label: {
-                    Label(template.label, systemImage: selectedMeetingTemplate == template.rawValue ? "checkmark" : "doc.text")
+                    Label(template.label, systemImage: meetingTemplate.id == template.id ? "checkmark" : (template.isFromMac ? "laptopcomputer" : "doc.text"))
                 }
             }
         } label: {
@@ -292,6 +294,9 @@ struct MeetingsView: View {
         }
         .buttonStyle(.plain)
         .disabled(coordinator.hasMeetingRecordingInProgress || coordinator.isMeetingTranscribing)
+        .onReceive(NotificationCenter.default.publisher(for: .muesliCKSyncRemoteChanges)) { _ in
+            syncedTemplates = MeetingTemplateChoice.loadSyncedTemplates()
+        }
     }
 
     @ViewBuilder

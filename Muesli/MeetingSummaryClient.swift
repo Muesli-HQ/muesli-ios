@@ -316,7 +316,7 @@ enum MeetingSummaryClient {
         transcript: String,
         meetingTitle: String,
         manualNotesToRetain: String?,
-        template: MeetingTemplatePreset
+        template: MeetingTemplateChoice
     ) -> String {
         let manualNotesSection = optionalNotesSection(
             header: "User-written notes to retain:",
@@ -503,7 +503,7 @@ struct MeetingSummaryResult {
 struct MeetingSummaryConfiguration {
     let backend: MeetingSummaryBackend
     let model: String
-    let template: MeetingTemplatePreset
+    let template: MeetingTemplateChoice
     let apiKey: String
     var customLLM = CustomLLMSettings()
 

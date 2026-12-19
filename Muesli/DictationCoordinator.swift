@@ -3922,6 +3922,11 @@ final class DictationCoordinator {
     }
 
     func syncICloudTextIfEnabled(reason: String = "manual") {
+        if reason == "foreground" {
+            // After an upgrade the outbox starts empty, so queue words that only
+            // exist on this phone before deciding whether there is anything to send.
+            try? store.reconcileSettingsSyncOutbox()
+        }
         let intent: MuesliCKSyncIntent = reason == "foreground"
             ? Self.foregroundSyncIntent(hasPendingUploads: ((try? store.hasTextRecordsNeedingSync()) ?? false || ((try? store.hasSettingsItemsNeedingSync()) ?? false)))
             : .manual
@@ -4062,6 +4067,11 @@ final class DictationCoordinator {
                 ? "Uploaded \(count) local changes..."
                 : "Uploading local changes..."
         }
+    }
+
+    /// Words and shortcuts edited on this phone go to the Mac straight away.
+    func syncAfterVocabularyEdit() {
+        scheduleICloudSyncAfterLocalChange(reason: "vocabulary_edit")
     }
 
     private func scheduleICloudSyncAfterLocalChange(reason: String) {

@@ -192,6 +192,43 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertTrue(try store.settingsItemsNeedingSync().contains { $0.recordName == loser.recordName })
     }
 
+    private func duplicate(
+        _ recordName: String, _ word: Muesli.CustomWord, at offset: TimeInterval
+    ) -> Muesli.SettingsSyncDuplicateResolver.Candidate {
+        .init(recordName: recordName,
+              payload: Muesli.SettingsSyncContract.payload(known: Muesli.SettingsSyncContract.vocabularyFields(word), base: nil),
+              updatedAt: t0.addingTimeInterval(offset))
+    }
+
+    func testThreeCopiesOfAWordKeepTheNewestContentAndEveryHeardAsInAnyOrder() throws {
+        let oldest = Muesli.CustomWord(word: "Thiruvallikeni", aliases: ["Tirwalikeni"])
+        let middle = Muesli.CustomWord(word: "thiruvallikeni", aliases: ["thiruvallu kenya"])
+        let newest = Muesli.CustomWord(word: "Thiruvallikeni", matchingThreshold: 0.9, aliases: ["Trollic Kenny", "TIRWALIKENI"])
+        let group = [duplicate("vocabulary-a", oldest, at: 1), duplicate("vocabulary-b", middle, at: 2), duplicate("vocabulary-c", newest, at: 3)]
+
+        let results = [group, group.reversed(), [group[1], group[0], group[2]]].map { Muesli.SettingsSyncDuplicateResolver.resolve($0) }
+        XCTAssertEqual(Set(results.map { $0?.survivorPayload }).count, 1, "read order must not matter")
+        let resolution = try XCTUnwrap(results[0])
+        XCTAssertEqual(resolution.survivorRecordName, "vocabulary-a")
+        XCTAssertEqual(Set(resolution.tombstonedRecordNames), ["vocabulary-b", "vocabulary-c"])
+        let merged = try XCTUnwrap(Muesli.SettingsSyncContract.customWord(fromPayload: resolution.survivorPayload))
+        XCTAssertEqual(merged.id, oldest.id)
+        XCTAssertEqual(merged.matchingThreshold, 0.9, accuracy: 0.001)
+        XCTAssertEqual(merged.aliases, ["Trollic Kenny", "TIRWALIKENI", "thiruvallu kenya"])
+    }
+
+    func testDuplicateShortcutsKeepOnlyTheNewestExpansion() throws {
+        let older = Muesli.CustomWord(word: "my email", replacement: "a@example.org", aliases: ["mail me"], kind: .shortcut)
+        let newer = Muesli.CustomWord(word: "My Email", replacement: "b@example.org", kind: .shortcut)
+        let resolution = try XCTUnwrap(Muesli.SettingsSyncDuplicateResolver.resolve(
+            [duplicate("vocabulary-a", older, at: 1), duplicate("vocabulary-b", newer, at: 2)]
+        ))
+        let merged = try XCTUnwrap(Muesli.SettingsSyncContract.customWord(fromPayload: resolution.survivorPayload))
+        XCTAssertEqual(merged.replacement, "b@example.org")
+        XCTAssertEqual(merged.aliases, [])
+        XCTAssertEqual(resolution.tombstonedRecordNames, ["vocabulary-b"])
+    }
+
     func testTemplatesFromTheMacAreListedAndRemoved() throws {
         let template = Muesli.SyncedMeetingTemplate(id: "ABC", name: "Board update", prompt: "## Decisions", icon: "doc.text")
         let item = Muesli.SyncSettingsItem(

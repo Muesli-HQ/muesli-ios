@@ -3687,27 +3687,23 @@ extension SharedStoreDatabase {
         }
         var changed = Set<String>()
         for group in groups.values where group.count > 1 && group.contains(where: { touched.contains($0.recordName) }) {
-            var survivor = group[0]
-            for other in group.dropFirst() {
-                guard let survivorPayload = survivor.payload, let otherPayload = other.payload,
-                      let resolution = SettingsSyncDuplicateResolver.resolve(
-                          .init(recordName: survivor.recordName, payload: survivorPayload, updatedAt: survivor.updatedAt),
-                          .init(recordName: other.recordName, payload: otherPayload, updatedAt: other.updatedAt)
-                      ) else { continue }
-                var kept = resolution.survivorRecordName == survivor.recordName ? survivor : other
-                var lost = resolution.survivorRecordName == survivor.recordName ? other : survivor
-                if resolution.survivorChanged {
-                    kept.payload = resolution.survivorPayload
-                    kept.updatedAt = now
-                    try writeSettingsItem(kept, dirty: true, syncedAt: nil, db: db)
-                    changed.insert(kept.recordName)
+            let candidates = group.compactMap { item in
+                item.payload.map { SettingsSyncDuplicateResolver.Candidate(recordName: item.recordName, payload: $0, updatedAt: item.updatedAt) }
+            }
+            guard let resolution = SettingsSyncDuplicateResolver.resolve(candidates) else { continue }
+            for var item in group {
+                if item.recordName == resolution.survivorRecordName {
+                    guard resolution.survivorChanged else { continue }
+                    item.payload = resolution.survivorPayload
+                } else if resolution.tombstonedRecordNames.contains(item.recordName) {
+                    item.isDeleted = true
+                    item.payload = nil
+                } else {
+                    continue
                 }
-                lost.isDeleted = true
-                lost.payload = nil
-                lost.updatedAt = now
-                try writeSettingsItem(lost, dirty: true, syncedAt: nil, db: db)
-                changed.insert(lost.recordName)
-                survivor = kept
+                item.updatedAt = now
+                try writeSettingsItem(item, dirty: true, syncedAt: nil, db: db)
+                changed.insert(item.recordName)
             }
         }
         return changed

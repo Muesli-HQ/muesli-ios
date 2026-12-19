@@ -239,7 +239,7 @@ struct SettingsView: View {
         case .voiceNotes:
             voiceNoteSettings
         case .dictionary:
-            DictionarySettingsContent()
+            DictionarySettingsContent(onEntriesChanged: { coordinator.syncAfterVocabularyEdit() })
         case .meetings:
             meetingSettings
         case .models:

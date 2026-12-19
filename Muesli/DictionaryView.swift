@@ -16,6 +16,8 @@ struct DictionaryView: View {
 }
 
 struct DictionarySettingsContent: View {
+    /// Called after a word or shortcut is added or deleted here, so it can sync.
+    var onEntriesChanged: () -> Void = {}
     @AppStorage(MuesliPreferences.fillerWordRemovalKey) private var fillerWordRemoval = true
     @AppStorage(MuesliPreferences.customDictionaryKey) private var customDictionary = true
     @State private var customWords: [CustomWord] = []
@@ -188,6 +190,12 @@ struct DictionarySettingsContent: View {
     private func addCustomWord() {
         guard canAdd else { return }
         let trimmedWord = newWord.trimmingCharacters(in: .whitespacesAndNewlines)
+        // One entry per word or shortcut trigger, matched the way sync matches duplicates.
+        let key = SettingsSyncContract.vocabularyMergeKey(kind: selectedKind, word: trimmedWord)
+        if let existing = customWords.first(where: { SettingsSyncContract.vocabularyMergeKey(kind: $0.kind, word: $0.word) == key }) {
+            addHeardAs(to: existing, displayName: trimmedWord)
+            return
+        }
         let entry: CustomWord
         if selectedKind == .shortcut {
             // A shortcut's expansion is inserted exactly as typed.
@@ -202,6 +210,33 @@ struct DictionarySettingsContent: View {
             newWord = ""
             newReplacement = ""
             loadCustomWords()
+            onEntriesChanged()
+        } catch {
+            dictionaryError = error.localizedDescription
+        }
+    }
+
+    /// There is no edit screen here, so a new "heard as" for an existing word is
+    /// added to that word. Anything else would only create a duplicate.
+    private func addHeardAs(to existing: CustomWord, displayName: String) {
+        let heardAs = newReplacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isNewHeardAs = selectedKind == .vocabulary && !heardAs.isEmpty
+            && heardAs.caseInsensitiveCompare(existing.word) != .orderedSame
+            && !existing.aliases.contains { $0.caseInsensitiveCompare(heardAs) == .orderedSame }
+        guard isNewHeardAs else {
+            dictionaryError = selectedKind == .shortcut
+                ? "You already have a shortcut for \u{201C}\(displayName)\u{201D}."
+                : "\u{201C}\(displayName)\u{201D} is already in your words."
+            return
+        }
+        var updated = existing
+        updated.aliases.append(heardAs)
+        do {
+            try SharedStore().updateCustomWord(updated)
+            newWord = ""
+            newReplacement = ""
+            loadCustomWords()
+            onEntriesChanged()
         } catch {
             dictionaryError = error.localizedDescription
         }
@@ -211,6 +246,7 @@ struct DictionarySettingsContent: View {
         do {
             try SharedStore().removeCustomWord(id: id)
             loadCustomWords()
+            onEntriesChanged()
         } catch {
             dictionaryError = error.localizedDescription
         }

@@ -1102,6 +1102,7 @@ actor MuesliCKSyncEngine: CKSyncEngineDelegate {
         ]
         var token: CKServerChangeToken?
         var settingsRecords: [CKRecord] = []
+        var someRecordsFailed = false
         while true {
             try Task.checkCancellation()
             let page = try await database.recordZoneChanges(
@@ -1110,16 +1111,24 @@ actor MuesliCKSyncEngine: CKSyncEngineDelegate {
                 desiredKeys: desiredKeys
             )
             for result in page.modificationResultsByID.values {
-                guard case .success(let modification) = result,
-                      modification.record.recordType == SettingsSyncContract.recordType else { continue }
-                settingsRecords.append(modification.record)
+                switch result {
+                case .success(let modification):
+                    guard modification.record.recordType == SettingsSyncContract.recordType else { continue }
+                    settingsRecords.append(modification.record)
+                case .failure:
+                    someRecordsFailed = true
+                }
             }
             token = page.changeToken
             guard page.moreComing else { break }
         }
         let applied = try handleFetchedSettingsRecords(settingsRecords, state: syncEngine.state)
-        try store.saveCloudSyncStateData(Data("1".utf8), forKey: SettingsSyncContract.replayMarkerKey)
-        settingsCatchUpDone = true
+        // The normal fetch cursor is already past these records, so a record that
+        // failed to load is only reachable here. Stay unfinished and retry next sync.
+        if !someRecordsFailed {
+            try store.saveCloudSyncStateData(Data("1".utf8), forKey: SettingsSyncContract.replayMarkerKey)
+            settingsCatchUpDone = true
+        }
         if applied > 0 {
             await onRemoteChanges()
         }
@@ -1172,6 +1181,8 @@ actor MuesliCKSyncEngine: CKSyncEngineDelegate {
                 }
                 state.remove(pendingRecordZoneChanges: [.saveRecord(savedRecord.recordID)])
                 conflictBaseRecords[savedRecord.recordID] = nil
+                // Counts as progress, so a send with only settings keeps draining past one batch.
+                uploaded += 1
                 continue
             }
             guard let syncRecord = ICloudTextSyncEngine.syncTextRecord(from: savedRecord) else { continue }

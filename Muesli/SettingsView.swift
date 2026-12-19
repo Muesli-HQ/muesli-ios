@@ -849,7 +849,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .meetings:
             "Meetings"
         case .dictionary:
-            "Dictionary"
+            "Vocabulary"
         case .models:
             "Models"
         case .aiSummaries:

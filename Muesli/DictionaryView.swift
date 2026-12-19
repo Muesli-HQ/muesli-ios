@@ -19,14 +19,14 @@ struct DictionarySettingsContent: View {
     @AppStorage(MuesliPreferences.fillerWordRemovalKey) private var fillerWordRemoval = true
     @AppStorage(MuesliPreferences.customDictionaryKey) private var customDictionary = true
     @State private var customWords: [CustomWord] = []
-    @State private var newKind: CustomWord.Kind = .vocabulary
+    @State private var selectedKind: CustomWord.Kind = .vocabulary
     @State private var newWord = ""
     @State private var newReplacement = ""
     @State private var dictionaryError: String?
 
     var body: some View {
+        // No title here: the Settings page already shows "Vocabulary" above this.
         VStack(alignment: .leading, spacing: MuesliTheme.spacing20) {
-            header
             cleanupPanel
             dictionaryPanel
         }
@@ -48,18 +48,6 @@ struct DictionarySettingsContent: View {
         )
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-            Text("Dictionary")
-                .font(MuesliTheme.title1())
-                .foregroundStyle(MuesliTheme.textPrimary)
-            Text("Tune post-processing for names, brands, acronyms, and repeated transcription mistakes.")
-                .font(MuesliTheme.callout())
-                .foregroundStyle(MuesliTheme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
     private var cleanupPanel: some View {
         MuesliSurface {
             VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
@@ -72,7 +60,7 @@ struct DictionarySettingsContent: View {
                 Divider().overlay(MuesliTheme.surfaceBorder)
                 DictionaryToggleRow(
                     icon: "character.book.closed",
-                    title: "Use Custom Dictionary",
+                    title: "Use Vocabulary",
                     detail: "Apply your word and phrase corrections after local transcription.",
                     isOn: $customDictionary
                 )
@@ -84,30 +72,22 @@ struct DictionarySettingsContent: View {
     private var dictionaryPanel: some View {
         MuesliSurface {
             VStack(alignment: .leading, spacing: MuesliTheme.spacing16) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-                        Text("Custom Words")
-                            .font(MuesliTheme.title3())
-                            .foregroundStyle(MuesliTheme.textPrimary)
-                        Text("\(customWords.count) saved")
-                            .font(MuesliTheme.caption())
-                            .foregroundStyle(MuesliTheme.textTertiary)
-                    }
-
-                    Spacer()
+                Picker("Entry type", selection: $selectedKind) {
+                    Text("Words").tag(CustomWord.Kind.vocabulary)
+                    Text("Shortcuts").tag(CustomWord.Kind.shortcut)
                 }
+                .pickerStyle(.segmented)
+
+                Text(savedCountText)
+                    .font(MuesliTheme.caption())
+                    .foregroundStyle(MuesliTheme.textTertiary)
 
                 VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
-                    Picker("Entry type", selection: $newKind) {
-                        Text("Word").tag(CustomWord.Kind.vocabulary)
-                        Text("Shortcut").tag(CustomWord.Kind.shortcut)
-                    }
-                    .pickerStyle(.segmented)
-                    TextField(newKind == .shortcut ? "When I say" : "Word or phrase", text: $newWord)
+                    TextField(selectedKind == .shortcut ? "When I say" : "Word or phrase", text: $newWord)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textFieldStyle(.roundedBorder)
-                    if newKind == .shortcut {
+                    if selectedKind == .shortcut {
                         TextField("Insert", text: $newReplacement, axis: .vertical)
                             .lineLimit(1...4)
                             .textInputAutocapitalization(.never)
@@ -122,7 +102,7 @@ struct DictionarySettingsContent: View {
                     Button {
                         addCustomWord()
                     } label: {
-                        Label("Add Dictionary Entry", systemImage: "plus")
+                        Label(selectedKind == .shortcut ? "Add Shortcut" : "Add Word", systemImage: "plus")
                             .font(MuesliTheme.headline())
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
@@ -141,11 +121,11 @@ struct DictionarySettingsContent: View {
                         .foregroundStyle(MuesliTheme.destructive)
                 }
 
-                if customWords.isEmpty {
+                if visibleWords.isEmpty {
                     emptyState
                 } else {
                     LazyVStack(spacing: MuesliTheme.spacing8) {
-                        ForEach(customWords) { customWord in
+                        ForEach(visibleWords) { customWord in
                             CustomWordRow(customWord: customWord) {
                                 removeCustomWord(id: customWord.id)
                             }
@@ -157,15 +137,29 @@ struct DictionarySettingsContent: View {
         }
     }
 
+    private var visibleWords: [CustomWord] {
+        customWords.filter { $0.kind == selectedKind }
+    }
+
+    private var savedCountText: String {
+        let count = visibleWords.count
+        if selectedKind == .shortcut {
+            return count == 1 ? "1 shortcut" : "\(count) shortcuts"
+        }
+        return count == 1 ? "1 word" : "\(count) words"
+    }
+
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
-            Image(systemName: "character.book.closed")
+            Image(systemName: selectedKind == .shortcut ? "text.insert" : "character.book.closed")
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(MuesliTheme.accent)
-            Text("No custom entries yet")
+            Text(selectedKind == .shortcut ? "No shortcuts yet" : "No words yet")
                 .font(MuesliTheme.headline())
                 .foregroundStyle(MuesliTheme.textPrimary)
-            Text("Add terms like product names, people, acronyms, or phrases that the model often mishears.")
+            Text(selectedKind == .shortcut
+                 ? "Say a short phrase and Muesli types the longer text, like an address or a sign-off."
+                 : "Add terms like product names, people, acronyms, or phrases that the model often mishears.")
                 .font(MuesliTheme.body())
                 .foregroundStyle(MuesliTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -187,7 +181,7 @@ struct DictionarySettingsContent: View {
 
     private var canAdd: Bool {
         let hasWord = !newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard newKind == .shortcut else { return hasWord }
+        guard selectedKind == .shortcut else { return hasWord }
         return hasWord && !newReplacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -195,7 +189,7 @@ struct DictionarySettingsContent: View {
         guard canAdd else { return }
         let trimmedWord = newWord.trimmingCharacters(in: .whitespacesAndNewlines)
         let entry: CustomWord
-        if newKind == .shortcut {
+        if selectedKind == .shortcut {
             // A shortcut's expansion is inserted exactly as typed.
             entry = CustomWord(word: trimmedWord, replacement: newReplacement, kind: .shortcut)
         } else {
@@ -280,7 +274,7 @@ private struct CustomWordRow: View {
                     .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.destructive)
             }
             .buttonStyle(MuesliPressableButtonStyle())
-            .accessibilityLabel("Delete dictionary entry")
+            .accessibilityLabel("Delete vocabulary entry")
         }
         .padding(MuesliTheme.spacing12)
         .background(MuesliTheme.surfacePrimary)

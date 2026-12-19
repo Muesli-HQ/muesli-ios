@@ -119,14 +119,13 @@ final class DictationModelsTests: XCTestCase {
     }
 
     func testCustomWordMatcherAppliesPhraseReplacement() {
-        let corrected = CustomWordMatcher.apply(
-            text: "I use musely on iOS",
-            customWords: [
-                CustomWord(word: "muesli", replacement: "muesli")
-            ]
-        )
+        // Same rules as the Mac: one-edit slips are fixed, two-edit ones need an alias.
+        let fuzzy = [CustomWord(word: "muesli")]
+        XCTAssertEqual(CustomWordMatcher.apply(text: "I use muesly on iOS", customWords: fuzzy), "I use muesli on iOS")
+        XCTAssertEqual(CustomWordMatcher.apply(text: "I use musely on iOS", customWords: fuzzy), "I use musely on iOS")
 
-        XCTAssertEqual(corrected, "I use muesli on iOS")
+        let seeded = [CustomWord(word: "muesli", aliases: ["musely"])]
+        XCTAssertEqual(CustomWordMatcher.apply(text: "I use musely on iOS", customWords: seeded), "I use muesli on iOS")
     }
 
     func testCustomWordMatcherPreservesPhrasePunctuation() {

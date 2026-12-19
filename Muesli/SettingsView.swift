@@ -1518,9 +1518,10 @@ private struct SettingsAccentThemePicker: View {
 
 private struct SettingsMeetingTemplatePicker: View {
     @Binding var selection: String
+    @State private var syncedTemplates = MeetingTemplateChoice.loadSyncedTemplates()
 
-    private var selectedTemplate: MeetingTemplatePreset {
-        MeetingTemplatePreset(rawValue: selection) ?? .general
+    private var selectedTemplate: MeetingTemplateChoice {
+        MeetingTemplateChoice.resolve(selection, syncedTemplates: syncedTemplates)
     }
 
     var body: some View {
@@ -1542,8 +1543,8 @@ private struct SettingsMeetingTemplatePicker: View {
             }
 
             Picker("Meeting Template", selection: $selection) {
-                ForEach(MeetingTemplatePreset.allCases) { template in
-                    Text(template.label).tag(template.rawValue)
+                ForEach(MeetingTemplateChoice.available(syncedTemplates: syncedTemplates)) { template in
+                    Text(template.label).tag(template.id)
                 }
             }
             .pickerStyle(.menu)
@@ -1559,11 +1560,14 @@ private struct SettingsMeetingTemplatePicker: View {
         .onChange(of: selection) { _, _ in
             normalizeSelectionIfNeeded()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .muesliCKSyncRemoteChanges)) { _ in
+            syncedTemplates = MeetingTemplateChoice.loadSyncedTemplates()
+        }
     }
 
     private func normalizeSelectionIfNeeded() {
-        guard MeetingTemplatePreset(rawValue: selection) == nil else { return }
-        selection = MeetingTemplatePreset.general.rawValue
+        guard selectedTemplate.id != selection else { return }
+        selection = selectedTemplate.id
     }
 }
 

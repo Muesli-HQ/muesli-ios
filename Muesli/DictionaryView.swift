@@ -19,6 +19,7 @@ struct DictionarySettingsContent: View {
     @AppStorage(MuesliPreferences.fillerWordRemovalKey) private var fillerWordRemoval = true
     @AppStorage(MuesliPreferences.customDictionaryKey) private var customDictionary = true
     @State private var customWords: [CustomWord] = []
+    @State private var newKind: CustomWord.Kind = .vocabulary
     @State private var newWord = ""
     @State private var newReplacement = ""
     @State private var dictionaryError: String?
@@ -30,6 +31,10 @@ struct DictionarySettingsContent: View {
             dictionaryPanel
         }
         .onAppear(perform: loadCustomWords)
+        // Words and shortcuts can arrive from the Mac through iCloud sync.
+        .onReceive(NotificationCenter.default.publisher(for: .muesliCKSyncRemoteChanges)) { _ in
+            loadCustomWords()
+        }
         .onChange(of: fillerWordRemoval) { _, _ in mirrorForKeyboard() }
         .onChange(of: customDictionary) { _, _ in mirrorForKeyboard() }
     }
@@ -93,14 +98,27 @@ struct DictionarySettingsContent: View {
                 }
 
                 VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
-                    TextField("Word or phrase", text: $newWord)
+                    Picker("Entry type", selection: $newKind) {
+                        Text("Word").tag(CustomWord.Kind.vocabulary)
+                        Text("Shortcut").tag(CustomWord.Kind.shortcut)
+                    }
+                    .pickerStyle(.segmented)
+                    TextField(newKind == .shortcut ? "When I say" : "Word or phrase", text: $newWord)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textFieldStyle(.roundedBorder)
-                    TextField("Replace with (optional)", text: $newReplacement)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .textFieldStyle(.roundedBorder)
+                    if newKind == .shortcut {
+                        TextField("Insert", text: $newReplacement, axis: .vertical)
+                            .lineLimit(1...4)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder)
+                    } else {
+                        TextField("Often heard as (optional)", text: $newReplacement)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder)
+                    }
                     Button {
                         addCustomWord()
                     } label: {
@@ -109,16 +127,12 @@ struct DictionarySettingsContent: View {
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
                             .foregroundStyle(.white)
-                            .background(
-                                newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? MuesliTheme.surfacePrimary
-                                    : MuesliTheme.accent
-                            )
+                            .background(canAdd ? MuesliTheme.accent : MuesliTheme.surfacePrimary)
                             .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
                             .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall))
                     }
                     .buttonStyle(.plain)
-                    .disabled(newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canAdd)
                 }
 
                 if let dictionaryError {
@@ -171,15 +185,23 @@ struct DictionarySettingsContent: View {
         }
     }
 
-    private func addCustomWord() {
-        let trimmedWord = newWord.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedWord.isEmpty else { return }
+    private var canAdd: Bool {
+        let hasWord = !newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard newKind == .shortcut else { return hasWord }
+        return hasWord && !newReplacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
-        let trimmedReplacement = newReplacement.trimmingCharacters(in: .whitespacesAndNewlines)
-        let entry = CustomWord(
-            word: trimmedWord,
-            replacement: trimmedReplacement.isEmpty ? nil : trimmedReplacement
-        )
+    private func addCustomWord() {
+        guard canAdd else { return }
+        let trimmedWord = newWord.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entry: CustomWord
+        if newKind == .shortcut {
+            // A shortcut's expansion is inserted exactly as typed.
+            entry = CustomWord(word: trimmedWord, replacement: newReplacement, kind: .shortcut)
+        } else {
+            let heardAs = newReplacement.trimmingCharacters(in: .whitespacesAndNewlines)
+            entry = CustomWord(word: trimmedWord, aliases: heardAs.isEmpty ? [] : [heardAs], kind: .vocabulary)
+        }
 
         do {
             try SharedStore().addCustomWord(entry)
@@ -266,6 +288,13 @@ private struct CustomWordRow: View {
     }
 
     private var subtitle: String {
+        if customWord.kind == .shortcut {
+            let expansion = (customWord.replacement ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return expansion.isEmpty ? "Shortcut: removes this phrase" : "Shortcut: inserts \(expansion)"
+        }
+        if !customWord.aliases.isEmpty {
+            return "Also heard as \(customWord.aliases.joined(separator: ", "))"
+        }
         guard let replacement = customWord.replacement,
               !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               replacement != customWord.word else {

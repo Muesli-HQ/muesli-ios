@@ -688,8 +688,10 @@ private struct SidebarSectionRow: View {
 private struct MeetingTemplatesView: View {
     @AppStorage(MuesliPreferences.meetingTemplateKey) private var meetingTemplate = MeetingTemplatePreset.general.rawValue
 
-    private var selectedTemplate: MeetingTemplatePreset {
-        MeetingTemplatePreset(rawValue: meetingTemplate) ?? .general
+    @State private var syncedTemplates = MeetingTemplateChoice.loadSyncedTemplates()
+
+    private var selectedTemplate: MeetingTemplateChoice {
+        MeetingTemplateChoice.resolve(meetingTemplate, syncedTemplates: syncedTemplates)
     }
 
     var body: some View {
@@ -707,11 +709,11 @@ private struct MeetingTemplatesView: View {
                     }
 
                     LazyVStack(spacing: MuesliTheme.spacing12) {
-                        ForEach(MeetingTemplatePreset.allCases) { template in
+                        ForEach(MeetingTemplateChoice.available(syncedTemplates: syncedTemplates)) { template in
                             Button {
-                                meetingTemplate = template.rawValue
+                                meetingTemplate = template.id
                                 AppTelemetry.signal("meeting_template_selected", parameters: [
-                                    "template": template.rawValue,
+                                    "template": template.telemetryValue,
                                     "source": "templates"
                                 ])
                             } label: {
@@ -751,6 +753,9 @@ private struct MeetingTemplatesView: View {
             }
             .background(MuesliTheme.backgroundBase)
             .toolbar(.hidden, for: .navigationBar)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .muesliCKSyncRemoteChanges)) { _ in
+            syncedTemplates = MeetingTemplateChoice.loadSyncedTemplates()
         }
     }
 }

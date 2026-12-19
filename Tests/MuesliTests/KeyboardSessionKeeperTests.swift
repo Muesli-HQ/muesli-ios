@@ -27,8 +27,15 @@ final class KeyboardSessionKeeperTests: XCTestCase {
         let coordinator = DictationCoordinator(store: store)
         await coordinator.startKeyboardSessionMode()
         let first = try? store.keyboardRuntimeStatus()
-        try? await Task.sleep(for: .seconds(1.2))
-        let refreshed = try? store.keyboardRuntimeStatus()
+        // An unchanged "ready" status is only rewritten every refreshInterval, so wait for that
+        // rewrite (plus slack) rather than a fixed sub-interval sleep.
+        let deadline = Date().addingTimeInterval(KeyboardRuntimeStatusPublishPolicy.refreshInterval + 3)
+        var refreshed = first
+        while Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(250))
+            refreshed = try? store.keyboardRuntimeStatus()
+            if let updated = refreshed?.updatedAt, let original = first?.updatedAt, updated > original { break }
+        }
         let stopped = await coordinator.turnOffKeyboardMic()
         try? await Task.sleep(for: .milliseconds(700))
         let afterStop = try? store.keyboardRuntimeStatus()

@@ -779,6 +779,8 @@ final class MuesliCKSyncEngineTests: XCTestCase {
         } catch {}
 
         XCTAssertNotNil(try store.settingsItemForSync(recordName: setting.recordID.recordName))
+        let downloaded = await engine.downloaded
+        XCTAssertEqual(downloaded, 1)
     }
 
     func testNewerFetchedServerRecordReplacesLocalDirtyRowAndPendingSave() async throws {

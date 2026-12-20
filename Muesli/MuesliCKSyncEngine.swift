@@ -568,7 +568,7 @@ actor MuesliCKSyncEngine: CKSyncEngineDelegate {
     private var sentSettingsUpdatedAt: [CKRecord.ID: Date] = [:]
     private var settingsCatchUpDone = false
     private var uploaded = 0
-    private var downloaded = 0
+    private(set) var downloaded = 0
     private var remoteChangePublication = MuesliCKSyncRemoteChangePublication()
     private var accountBoundaryBlocked = true
     private var requiresOutgoingConvergenceAfterZoneRecovery = false
@@ -1194,6 +1194,8 @@ actor MuesliCKSyncEngine: CKSyncEngineDelegate {
         }
         // Duplicate merges can leave new local changes to upload.
         _ = try registerNextDirtyBatch(state: state)
+        // Settings-only fetches still count as new data for sync status and background fetch.
+        downloaded += applied.count
         return applied.count
     }
 

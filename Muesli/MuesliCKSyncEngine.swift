@@ -682,7 +682,17 @@ actor MuesliCKSyncEngine: CKSyncEngineDelegate {
                     scope: .zoneIDs([ICloudTextSyncEngine.Schema.syncZoneID])
                 )
                 try await syncEngine.fetchChanges(options)
-                try await catchUpSettingsItemsIfNeeded()
+                // Notes and transcripts are already saved. A failed settings
+                // catch-up leaves its marker unset and retries next sync.
+                do {
+                    try await catchUpSettingsItemsIfNeeded()
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    Self.logger.error(
+                        "settings_catch_up_failed error_type=\(String(describing: type(of: error)), privacy: .public)"
+                    )
+                }
             }
         }
 
@@ -1049,7 +1059,6 @@ actor MuesliCKSyncEngine: CKSyncEngineDelegate {
         _ cloudRecords: [CKRecord],
         state: any MuesliCKSyncPendingState
     ) throws -> Int {
-        let appliedSettings = try handleFetchedSettingsRecords(cloudRecords, state: state)
         let records = cloudRecords
             .filter {
                 $0.recordID.zoneID == ICloudTextSyncEngine.Schema.syncZoneID
@@ -1074,6 +1083,18 @@ actor MuesliCKSyncEngine: CKSyncEngineDelegate {
                     zoneID: ICloudTextSyncEngine.Schema.syncZoneID
                 )),
             ])
+        }
+        // Notes and transcripts never wait on settings. If settings cannot be saved,
+        // the fetch cursor still moves past them, so read them again next sync.
+        var appliedSettings = 0
+        do {
+            appliedSettings = try handleFetchedSettingsRecords(cloudRecords, state: state)
+        } catch {
+            Self.logger.error(
+                "settings_fetch_failed error_type=\(String(describing: type(of: error)), privacy: .public)"
+            )
+            settingsCatchUpDone = false
+            try? store.clearCloudSyncStateData(forKey: SettingsSyncContract.replayMarkerKey)
         }
         return appliedRecordIDs.count + appliedSettings
     }

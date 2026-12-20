@@ -1059,6 +1059,34 @@ actor MuesliCKSyncEngine: CKSyncEngineDelegate {
         _ cloudRecords: [CKRecord],
         state: any MuesliCKSyncPendingState
     ) throws -> Int {
+        // Notes and transcripts go first, and neither half blocks the other: the fetch
+        // cursor moves past both whatever happens here.
+        var appliedText = 0
+        var textError: (any Error)?
+        do {
+            appliedText = try applyFetchedTextRecords(cloudRecords, state: state)
+        } catch {
+            textError = error
+        }
+        // If settings cannot be saved, read them again next sync.
+        var appliedSettings = 0
+        do {
+            appliedSettings = try handleFetchedSettingsRecords(cloudRecords, state: state)
+        } catch {
+            Self.logger.error(
+                "settings_fetch_failed error_type=\(String(describing: type(of: error)), privacy: .public)"
+            )
+            settingsCatchUpDone = false
+            try? store.clearCloudSyncStateData(forKey: SettingsSyncContract.replayMarkerKey)
+        }
+        if let textError { throw textError }
+        return appliedText + appliedSettings
+    }
+
+    private func applyFetchedTextRecords(
+        _ cloudRecords: [CKRecord],
+        state: any MuesliCKSyncPendingState
+    ) throws -> Int {
         let records = cloudRecords
             .filter {
                 $0.recordID.zoneID == ICloudTextSyncEngine.Schema.syncZoneID
@@ -1084,19 +1112,7 @@ actor MuesliCKSyncEngine: CKSyncEngineDelegate {
                 )),
             ])
         }
-        // Notes and transcripts never wait on settings. If settings cannot be saved,
-        // the fetch cursor still moves past them, so read them again next sync.
-        var appliedSettings = 0
-        do {
-            appliedSettings = try handleFetchedSettingsRecords(cloudRecords, state: state)
-        } catch {
-            Self.logger.error(
-                "settings_fetch_failed error_type=\(String(describing: type(of: error)), privacy: .public)"
-            )
-            settingsCatchUpDone = false
-            try? store.clearCloudSyncStateData(forKey: SettingsSyncContract.replayMarkerKey)
-        }
-        return appliedRecordIDs.count + appliedSettings
+        return appliedRecordIDs.count
     }
 
     /// Applies fetched dictionary and template items. Returns how many changed.

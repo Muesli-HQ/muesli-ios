@@ -342,6 +342,69 @@ struct SharedStore: Sendable {
         try database().removeCustomWord(id: id)
     }
 
+    // MARK: iCloud settings sync (docs/icloud-settings-sync.md)
+
+    /// Records dictionary edits made by any writer, including legacy migrations.
+    func reconcileSettingsSyncOutbox() throws {
+        try database().reconcileSettingsSyncOutbox()
+    }
+
+    func settingsItemsNeedingSync(limit: Int = 200) throws -> [SyncSettingsItem] {
+        try database().settingsItemsNeedingSync(limit: limit)
+    }
+
+    func hasSettingsItemsNeedingSync() throws -> Bool {
+        try !database().settingsItemsNeedingSync(limit: 1).isEmpty
+    }
+
+    func settingsItemsForSync(recordNames: [String]) throws -> [String: SyncSettingsItem] {
+        try database().settingsItemsForSync(recordNames: recordNames)
+    }
+
+    func settingsItemForSync(recordName: String) throws -> SyncSettingsItem? {
+        try database().settingsItemsForSync(recordNames: [recordName])[recordName]
+    }
+
+    /// Applies fetched items (last writer wins per item), merges duplicate words and
+    /// updates the dictionary in the same transaction. Returns the applied names.
+    @discardableResult
+    func upsertSyncedSettingsItems(_ items: [SyncSettingsItem], now: Date = Date()) throws -> Set<String> {
+        try database().upsertSyncedSettingsItems(items, now: now)
+    }
+
+    @discardableResult
+    func markSettingsItemSynced(
+        recordName: String,
+        changeTag: String?,
+        systemFields: Data?,
+        recordUpdatedAt: Date
+    ) throws -> Bool {
+        try database().markSettingsItemSynced(
+            recordName: recordName,
+            changeTag: changeTag,
+            systemFields: systemFields,
+            recordUpdatedAt: recordUpdatedAt
+        )
+    }
+
+    func updateSettingsItemCloudMetadata(recordName: String, changeTag: String?, systemFields: Data?) throws {
+        try database().updateSettingsItemCloudMetadata(
+            recordName: recordName,
+            changeTag: changeTag,
+            systemFields: systemFields
+        )
+    }
+
+    /// Custom meeting templates synced from the Mac, oldest first.
+    func syncedMeetingTemplates() throws -> [SyncedMeetingTemplate] {
+        try database().syncedMeetingTemplates()
+    }
+
+    /// Content-free counts for diagnostics.
+    func settingsSyncCounts() throws -> (live: Int, dirty: Int) {
+        try database().settingsSyncCounts()
+    }
+
     func textRecordsNeedingSync(limit: Int = 200) throws -> [SyncTextRecord] {
         try database().textRecordsNeedingSync(limit: limit)
     }
@@ -1320,7 +1383,8 @@ private struct SharedStoreDatabase {
             ) { _ in }
                 .map { try decoder.decode(CustomWord.self, from: $0) }
             if rows.isEmpty, try valueData(key: .customWordsInitialized, db: db) == nil {
-                return [CustomWord(word: "muesli", replacement: "muesli")]
+                // "musely" is two edits away, beyond fuzzy matching, so it is an alias.
+                return [CustomWord(word: "muesli", aliases: ["musely"])]
             }
             return rows
         }
@@ -1334,6 +1398,7 @@ private struct SharedStoreDatabase {
                     try insertCustomWord(customWord, db: db)
                 }
                 try upsertValue(try encoder.encode(true), key: .customWordsInitialized, db: db)
+                try reconcileCustomWordsForSettingsSync(db: db)
             }
         }
     }
@@ -1343,6 +1408,7 @@ private struct SharedStoreDatabase {
             try transaction(db: db) {
                 try insertCustomWord(customWord, db: db)
                 try upsertValue(try encoder.encode(true), key: .customWordsInitialized, db: db)
+                try reconcileCustomWordsForSettingsSync(db: db)
             }
         }
     }
@@ -1368,6 +1434,7 @@ private struct SharedStoreDatabase {
                     try bind(id.uuidString, to: statement, at: 3)
                 }
                 try upsertValue(try encoder.encode(true), key: .customWordsInitialized, db: db)
+                try reconcileCustomWordsForSettingsSync(db: db)
             }
         }
     }
@@ -1886,6 +1953,7 @@ private struct SharedStoreDatabase {
                     """,
                     db: db
                 )
+                try exec(Self.requeueSettingsSyncItemsSQL, db: db)
                 try exec(
                     """
                     UPDATE transcripts
@@ -3319,6 +3387,22 @@ private struct SharedStoreDatabase {
         payload BLOB NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_custom_words_created_at ON custom_words(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS settings_sync_items (
+        record_name TEXT PRIMARY KEY NOT NULL,
+        item_type TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        payload BLOB,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        deleted_at REAL,
+        sync_dirty INTEGER NOT NULL DEFAULT 1,
+        cloud_change_tag TEXT,
+        cloud_system_fields BLOB,
+        last_synced_at REAL
+    );
+    CREATE INDEX IF NOT EXISTS idx_settings_sync_items_dirty
+        ON settings_sync_items(sync_dirty, updated_at);
     """
 }
 
@@ -3385,5 +3469,328 @@ final class SharedStoreDatabaseAccess: @unchecked Sendable {
         lock.unlock()
         endActivity?()
         endActivity = nil
+    }
+}
+
+// MARK: - iCloud settings sync (dictionary, shortcuts, meeting templates)
+
+extension SharedStoreDatabase {
+    static let requeueSettingsSyncItemsSQL = """
+    UPDATE settings_sync_items
+    SET cloud_change_tag = NULL,
+        cloud_system_fields = NULL,
+        last_synced_at = NULL,
+        sync_dirty = 1
+    """
+
+    private static let settingsItemColumns = """
+    record_name, item_type, item_id, payload, created_at, updated_at, deleted_at,
+    cloud_change_tag, cloud_system_fields, sync_dirty
+    """
+
+    private func readSettingsItem(_ statement: OpaquePointer) -> (item: SyncSettingsItem, isDirty: Bool)? {
+        guard let rawType = sqliteColumnString(statement, 1),
+              let type = SyncSettingsItemType(rawValue: rawType),
+              let itemID = sqliteColumnString(statement, 2) else { return nil }
+        let item = SyncSettingsItem(
+            itemType: type,
+            itemID: itemID,
+            payload: sqliteColumnData(statement, 3),
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4)),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 5)),
+            isDeleted: sqlite3_column_type(statement, 6) != SQLITE_NULL,
+            cloudChangeTag: sqliteColumnString(statement, 7),
+            cloudSystemFields: sqliteColumnData(statement, 8)
+        )
+        return (item, sqlite3_column_int(statement, 9) != 0)
+    }
+
+    private func settingsRows(
+        where clause: String,
+        db: OpaquePointer,
+        bindValues: (OpaquePointer) throws -> Void = { _ in }
+    ) throws -> [(item: SyncSettingsItem, isDirty: Bool)] {
+        try queryRows(
+            "SELECT \(Self.settingsItemColumns) FROM settings_sync_items WHERE \(clause)",
+            db: db,
+            bindValues: bindValues
+        ) { readSettingsItem($0) }.compactMap { $0 }
+    }
+
+    func reconcileSettingsSyncOutbox() throws {
+        try withDatabase { db in
+            try transaction(db: db) {
+                try reconcileCustomWordsForSettingsSync(db: db)
+            }
+        }
+    }
+
+    /// Diffs the live dictionary against the outbox by payload, so rewriting an
+    /// unchanged word never counts as an edit (contract rule 1 relies on this).
+    func reconcileCustomWordsForSettingsSync(db: OpaquePointer, now: Date = Date()) throws {
+        let words = try queryBlobs(
+            "SELECT payload FROM custom_words WHERE deleted_at IS NULL",
+            db: db
+        ) { _ in }.compactMap { try? decoder.decode(CustomWord.self, from: $0) }
+
+        var rows: [String: SyncSettingsItem] = [:]
+        for row in try settingsRows(where: "item_type = 'vocabulary'", db: db) {
+            rows[row.item.recordName] = row.item
+        }
+
+        var seen = Set<String>()
+        let nowSeconds = now.timeIntervalSince1970
+        for word in words {
+            let itemID = SettingsSyncContract.vocabularyItemID(word.id)
+            let recordName = SettingsSyncContract.recordName(itemType: .vocabulary, itemID: itemID)
+            guard seen.insert(recordName).inserted else { continue }
+            let existing = rows[recordName]
+            let payload = SettingsSyncContract.payload(
+                known: SettingsSyncContract.vocabularyFields(word),
+                base: existing?.payload
+            )
+            if let existing, !existing.isDeleted, existing.payload == payload { continue }
+            try execute(
+                """
+                INSERT INTO settings_sync_items (
+                    record_name, item_type, item_id, payload, created_at, updated_at,
+                    deleted_at, sync_dirty
+                ) VALUES (?, 'vocabulary', ?, ?, ?, ?, NULL, 1)
+                ON CONFLICT(record_name) DO UPDATE SET
+                    payload = excluded.payload,
+                    updated_at = excluded.updated_at,
+                    deleted_at = NULL,
+                    sync_dirty = 1
+                """,
+                db: db
+            ) { statement in
+                try bind(recordName, to: statement, at: 1)
+                try bind(itemID, to: statement, at: 2)
+                try bind(payload, to: statement, at: 3)
+                try bind(min(word.createdAt.timeIntervalSince1970, nowSeconds), to: statement, at: 4)
+                try bind(nowSeconds, to: statement, at: 5)
+            }
+        }
+
+        for (recordName, row) in rows where !row.isDeleted && !seen.contains(recordName) {
+            try execute(
+                """
+                UPDATE settings_sync_items
+                SET payload = NULL, updated_at = ?, deleted_at = ?, sync_dirty = 1
+                WHERE record_name = ?
+                """,
+                db: db
+            ) { statement in
+                try bind(nowSeconds, to: statement, at: 1)
+                try bind(nowSeconds, to: statement, at: 2)
+                try bind(recordName, to: statement, at: 3)
+            }
+        }
+    }
+
+    func settingsItemsNeedingSync(limit: Int) throws -> [SyncSettingsItem] {
+        try withDatabase { db in
+            try settingsRows(where: "sync_dirty = 1 ORDER BY updated_at ASC LIMIT ?", db: db) {
+                try bind(max(limit, 1), to: $0, at: 1)
+            }.map(\.item)
+        }
+    }
+
+    func settingsItemsForSync(recordNames: [String]) throws -> [String: SyncSettingsItem] {
+        guard !recordNames.isEmpty else { return [:] }
+        return try withDatabase { db in
+            var result: [String: SyncSettingsItem] = [:]
+            for start in stride(from: 0, to: recordNames.count, by: 500) {
+                let chunk = Array(recordNames[start..<min(start + 500, recordNames.count)])
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+                let rows = try settingsRows(where: "record_name IN (\(placeholders))", db: db) { statement in
+                    for (index, name) in chunk.enumerated() {
+                        try bind(name, to: statement, at: Int32(index + 1))
+                    }
+                }
+                for row in rows { result[row.item.recordName] = row.item }
+            }
+            return result
+        }
+    }
+
+    func upsertSyncedSettingsItems(_ remoteItems: [SyncSettingsItem], now: Date) throws -> Set<String> {
+        guard !remoteItems.isEmpty else { return [] }
+        return try withDatabase { db in
+            var applied = Set<String>()
+            try transaction(db: db) {
+                // Capture unsent dictionary edits first so they compete fairly.
+                try reconcileCustomWordsForSettingsSync(db: db, now: now)
+                var touchedWords = Set<String>()
+                for remote in remoteItems {
+                    if let local = try settingsRows(where: "record_name = ?", db: db, bindValues: {
+                        try bind(remote.recordName, to: $0, at: 1)
+                    }).first {
+                        let wins = remote.updatedAt > local.item.updatedAt
+                            || (remote.updatedAt == local.item.updatedAt && !local.isDirty)
+                        guard wins else { continue }
+                    }
+                    try writeSettingsItem(remote, dirty: false, syncedAt: now, db: db)
+                    applied.insert(remote.recordName)
+                    if remote.itemType == .vocabulary { touchedWords.insert(remote.recordName) }
+                }
+                if !touchedWords.isEmpty {
+                    touchedWords.formUnion(try mergeDuplicateVocabulary(involving: touchedWords, now: now, db: db))
+                    try projectVocabulary(recordNames: touchedWords, db: db)
+                }
+            }
+            return applied
+        }
+    }
+
+    private func writeSettingsItem(_ item: SyncSettingsItem, dirty: Bool, syncedAt: Date?, db: OpaquePointer) throws {
+        try execute(
+            """
+            INSERT INTO settings_sync_items (
+                record_name, item_type, item_id, payload, created_at, updated_at, deleted_at,
+                sync_dirty, cloud_change_tag, cloud_system_fields, last_synced_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(record_name) DO UPDATE SET
+                payload = excluded.payload,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at,
+                deleted_at = excluded.deleted_at,
+                sync_dirty = excluded.sync_dirty,
+                cloud_change_tag = COALESCE(excluded.cloud_change_tag, settings_sync_items.cloud_change_tag),
+                cloud_system_fields = COALESCE(excluded.cloud_system_fields, settings_sync_items.cloud_system_fields),
+                last_synced_at = COALESCE(excluded.last_synced_at, settings_sync_items.last_synced_at)
+            """,
+            db: db
+        ) { statement in
+            try bind(item.recordName, to: statement, at: 1)
+            try bind(item.itemType.rawValue, to: statement, at: 2)
+            try bind(item.itemID, to: statement, at: 3)
+            try bind(item.isDeleted ? nil : item.payload, to: statement, at: 4)
+            try bind(item.createdAt.timeIntervalSince1970, to: statement, at: 5)
+            try bind(item.updatedAt.timeIntervalSince1970, to: statement, at: 6)
+            try bind(item.isDeleted ? item.updatedAt.timeIntervalSince1970 : nil, to: statement, at: 7)
+            try bind(dirty ? 1 : 0, to: statement, at: 8)
+            try bind(item.cloudChangeTag, to: statement, at: 9)
+            try bind(item.cloudSystemFields, to: statement, at: 10)
+            try bind(syncedAt?.timeIntervalSince1970, to: statement, at: 11)
+        }
+    }
+
+    /// Contract rule 4. Returns the record names it changed.
+    private func mergeDuplicateVocabulary(involving touched: Set<String>, now: Date, db: OpaquePointer) throws -> Set<String> {
+        let live = try settingsRows(where: "item_type = 'vocabulary' AND deleted_at IS NULL", db: db).map(\.item)
+        var groups: [String: [SyncSettingsItem]] = [:]
+        for item in live {
+            guard let payload = item.payload,
+                  let key = SettingsSyncContract.vocabularyMergeKey(payload: payload) else { continue }
+            groups[key, default: []].append(item)
+        }
+        var changed = Set<String>()
+        for group in groups.values where group.count > 1 && group.contains(where: { touched.contains($0.recordName) }) {
+            let candidates = group.compactMap { item in
+                item.payload.map { SettingsSyncDuplicateResolver.Candidate(recordName: item.recordName, payload: $0, updatedAt: item.updatedAt) }
+            }
+            guard let resolution = SettingsSyncDuplicateResolver.resolve(candidates) else { continue }
+            for var item in group {
+                if item.recordName == resolution.survivorRecordName {
+                    guard resolution.survivorChanged else { continue }
+                    item.payload = resolution.survivorPayload
+                } else if resolution.tombstonedRecordNames.contains(item.recordName) {
+                    item.isDeleted = true
+                    item.payload = nil
+                } else {
+                    continue
+                }
+                item.updatedAt = now
+                try writeSettingsItem(item, dirty: true, syncedAt: nil, db: db)
+                changed.insert(item.recordName)
+            }
+        }
+        return changed
+    }
+
+    /// Writes synced vocabulary into the dictionary the app and keyboard read.
+    private func projectVocabulary(recordNames: Set<String>, db: OpaquePointer) throws {
+        let items = try settingsRows(where: "item_type = 'vocabulary'", db: db)
+            .map(\.item)
+            .filter { recordNames.contains($0.recordName) }
+        let now = Date().timeIntervalSince1970
+        for item in items {
+            guard let id = UUID(uuidString: item.itemID) else { continue }
+            if item.isDeleted {
+                try execute(
+                    "UPDATE custom_words SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+                    db: db
+                ) { statement in
+                    try bind(now, to: statement, at: 1)
+                    try bind(now, to: statement, at: 2)
+                    try bind(id.uuidString, to: statement, at: 3)
+                }
+            } else if let payload = item.payload,
+                      let word = SettingsSyncContract.customWord(fromPayload: payload, createdAt: item.createdAt),
+                      word.id == id {
+                try insertCustomWord(word, db: db)
+            }
+        }
+        try upsertValue(try encoder.encode(true), key: .customWordsInitialized, db: db)
+    }
+
+    func markSettingsItemSynced(
+        recordName: String,
+        changeTag: String?,
+        systemFields: Data?,
+        recordUpdatedAt: Date
+    ) throws -> Bool {
+        try withDatabase { db in
+            try execute(
+                """
+                UPDATE settings_sync_items
+                SET cloud_change_tag = ?, cloud_system_fields = ?, last_synced_at = ?, sync_dirty = 0
+                WHERE record_name = ? AND updated_at <= ?
+                """,
+                db: db
+            ) { statement in
+                try bind(changeTag, to: statement, at: 1)
+                try bind(systemFields, to: statement, at: 2)
+                try bind(Date().timeIntervalSince1970, to: statement, at: 3)
+                try bind(recordName, to: statement, at: 4)
+                try bind(recordUpdatedAt.timeIntervalSince1970, to: statement, at: 5)
+            }
+            return sqlite3_changes(db) > 0
+        }
+    }
+
+    func updateSettingsItemCloudMetadata(recordName: String, changeTag: String?, systemFields: Data?) throws {
+        try withDatabase { db in
+            try execute(
+                "UPDATE settings_sync_items SET cloud_change_tag = ?, cloud_system_fields = ? WHERE record_name = ?",
+                db: db
+            ) { statement in
+                try bind(changeTag, to: statement, at: 1)
+                try bind(systemFields, to: statement, at: 2)
+                try bind(recordName, to: statement, at: 3)
+            }
+        }
+    }
+
+    func syncedMeetingTemplates() throws -> [SyncedMeetingTemplate] {
+        try withDatabase { db in
+            try settingsRows(
+                where: "item_type = 'template' AND deleted_at IS NULL ORDER BY created_at ASC",
+                db: db
+            ).compactMap { row in
+                row.item.payload.flatMap(SettingsSyncContract.template(fromPayload:))
+            }
+        }
+    }
+
+    func settingsSyncCounts() throws -> (live: Int, dirty: Int) {
+        try withDatabase { db in
+            try queryRows(
+                "SELECT COALESCE(SUM(deleted_at IS NULL), 0), COALESCE(SUM(sync_dirty), 0) FROM settings_sync_items",
+                db: db,
+                bindValues: { _ in }
+            ) { (Int(sqlite3_column_int($0, 0)), Int(sqlite3_column_int($0, 1))) }.first ?? (0, 0)
+        }
     }
 }

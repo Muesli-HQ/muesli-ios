@@ -156,7 +156,7 @@ final class SettingsModelCatalogTests: XCTestCase {
                 "Keyboard",
                 "Voice Notes",
                 "Meetings",
-                "Dictionary",
+                "Vocabulary",
                 "Models",
                 "AI Summaries",
                 "Sync & Privacy",

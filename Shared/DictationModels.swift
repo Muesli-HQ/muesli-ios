@@ -722,17 +722,38 @@ struct Transcript: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// A dictionary word or a spoken shortcut. Mirrors muesli for Mac's `CustomWord`
+/// so entries sync between devices without losing meaning
+/// (see docs/icloud-settings-sync.md).
 struct CustomWord: Codable, Sendable, Equatable, Identifiable {
+    enum Kind: String, Codable, Sendable, CaseIterable {
+        case vocabulary
+        case shortcut
+    }
+
     var id: UUID
+    var kind: Kind
+    /// The preferred spelling, or the spoken trigger for a shortcut.
     var word: String
+    /// Other ways the word is heard; each is replaced with `word`.
+    var aliases: [String]
+    /// A shortcut's expansion, kept exactly, including whitespace and newlines.
     var replacement: String?
     var matchingThreshold: Double
     var createdAt: Date
     var isEnabled: Bool
 
+    /// Matches muesli for Mac: the replacement when there is one, otherwise the word.
     var targetWord: String {
-        let trimmedReplacement = replacement?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmedReplacement.isEmpty ? word : trimmedReplacement
+        replacement ?? word
+    }
+
+    var displayLabel: String {
+        if kind == .vocabulary { return targetWord }
+        if let replacement, !replacement.isEmpty {
+            return "\(word) → \(replacement)"
+        }
+        return word
     }
 
     init(
@@ -740,11 +761,15 @@ struct CustomWord: Codable, Sendable, Equatable, Identifiable {
         word: String,
         replacement: String? = nil,
         matchingThreshold: Double = 0.85,
+        aliases: [String] = [],
+        kind: Kind? = nil,
         createdAt: Date = .now,
         isEnabled: Bool = true
     ) {
         self.id = id
+        self.kind = kind ?? (replacement == "" ? .shortcut : .vocabulary)
         self.word = word
+        self.aliases = aliases
         self.replacement = replacement
         self.matchingThreshold = Self.clampedThreshold(matchingThreshold)
         self.createdAt = createdAt
@@ -753,7 +778,9 @@ struct CustomWord: Codable, Sendable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id
+        case kind
         case word
+        case aliases
         case replacement
         case matchingThreshold = "matching_threshold"
         case createdAt = "created_at"
@@ -764,12 +791,37 @@ struct CustomWord: Codable, Sendable, Equatable, Identifiable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
         word = try container.decode(String.self, forKey: .word)
+        aliases = (try? container.decode([String].self, forKey: .aliases)) ?? []
         replacement = try container.decodeIfPresent(String.self, forKey: .replacement)
+        kind = (try? container.decode(Kind.self, forKey: .kind)) ?? (replacement == "" ? .shortcut : .vocabulary)
         matchingThreshold = Self.clampedThreshold(
             (try? container.decode(Double.self, forKey: .matchingThreshold)) ?? 0.85
         )
         createdAt = (try? container.decode(Date.self, forKey: .createdAt)) ?? .now
         isEnabled = (try? container.decode(Bool.self, forKey: .isEnabled)) ?? true
+    }
+
+    /// Older spelling pairs store the mishearing in `word` and the preferred spelling
+    /// in `replacement`. The matcher treats them as a preferred word with an alias.
+    var spellingCorrection: CustomWord? {
+        guard kind == .vocabulary, let replacement else { return nil }
+        let source = word.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty, !target.isEmpty, source.caseInsensitiveCompare(target) != .orderedSame else { return nil }
+        var preferred = CustomWord(
+            id: id,
+            word: replacement,
+            matchingThreshold: matchingThreshold,
+            createdAt: createdAt,
+            isEnabled: isEnabled
+        )
+        preferred.addAliases([source] + aliases)
+        return preferred
+    }
+
+    mutating func addAliases(_ additional: [String]) {
+        var known = Set(([word, targetWord] + aliases).map { $0.lowercased() })
+        aliases += additional.filter { known.insert($0.lowercased()).inserted }
     }
 
     private static func clampedThreshold(_ value: Double) -> Double {

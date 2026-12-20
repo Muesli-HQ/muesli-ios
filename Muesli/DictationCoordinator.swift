@@ -3922,8 +3922,13 @@ final class DictationCoordinator {
     }
 
     func syncICloudTextIfEnabled(reason: String = "manual") {
+        if reason == "foreground" {
+            // After an upgrade the outbox starts empty, so queue words that only
+            // exist on this phone before deciding whether there is anything to send.
+            try? store.reconcileSettingsSyncOutbox()
+        }
         let intent: MuesliCKSyncIntent = reason == "foreground"
-            ? Self.foregroundSyncIntent(hasPendingUploads: (try? store.hasTextRecordsNeedingSync()) ?? false)
+            ? Self.foregroundSyncIntent(hasPendingUploads: ((try? store.hasTextRecordsNeedingSync()) ?? false || ((try? store.hasSettingsItemsNeedingSync()) ?? false)))
             : .manual
         requestICloudTextSync(intent: intent, reason: reason)
     }
@@ -4062,6 +4067,11 @@ final class DictationCoordinator {
                 ? "Uploaded \(count) local changes..."
                 : "Uploading local changes..."
         }
+    }
+
+    /// Words and shortcuts edited on this phone go to the Mac straight away.
+    func syncAfterVocabularyEdit() {
+        scheduleICloudSyncAfterLocalChange(reason: "vocabulary_edit")
     }
 
     private func scheduleICloudSyncAfterLocalChange(reason: String) {
@@ -7595,7 +7605,7 @@ final class DictationCoordinator {
                     self.refreshInlineKeyboardHistory()
                     // A keyboard result saved after the foreground check
                     // would otherwise wait for the next upload trigger.
-                    if (try? self.store.hasTextRecordsNeedingSync()) == true {
+                    if (try? self.store.hasTextRecordsNeedingSync()) == true || (try? self.store.hasSettingsItemsNeedingSync()) == true {
                         self.scheduleICloudSyncAfterLocalChange(reason: "keyboard_result")
                     }
                 case .handoffStatusChanged, .runtimeStatusChanged, .liveTranscriptChanged,

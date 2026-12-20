@@ -1,4 +1,5 @@
 import CloudKit
+import SQLite3
 import XCTest
 @testable import Muesli
 
@@ -717,6 +718,69 @@ final class MuesliCKSyncEngineTests: XCTestCase {
         XCTAssertEqual(counts.dirtyMeetings, 1)
         XCTAssertEqual(counts.dirtyMeetings, queued.filter { $0.kind == .meeting }.count)
         XCTAssertEqual(counts.dirtyResults, queued.filter { $0.kind == .dictation }.count)
+    }
+
+    func testFailedSettingsSaveDoesNotBlockNotesAndTranscripts() async throws {
+        let directory = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = Muesli.SharedStore(containerURL: directory)
+        try store.saveResult(Muesli.DictationResult(requestID: UUID(), text: "older local text", engineIdentifier: "test"))
+        let local = try XCTUnwrap(try store.textRecordsNeedingSync().first)
+        let text = Self.cloudRecord(basedOn: local, text: "newer server text", updatedAt: local.updatedAt.addingTimeInterval(60))
+        let word = Muesli.CustomWord(word: "Kubernetes")
+        let setting = ICloudTextSyncEngine.settingsCloudRecord(from: Muesli.SyncSettingsItem(
+            itemType: .vocabulary,
+            itemID: Muesli.SettingsSyncContract.vocabularyItemID(word.id),
+            payload: Muesli.SettingsSyncContract.payload(known: Muesli.SettingsSyncContract.vocabularyFields(word), base: nil),
+            createdAt: local.createdAt,
+            updatedAt: local.createdAt,
+            isDeleted: false
+        ))
+        try store.saveCloudSyncStateData(Data("1".utf8), forKey: Muesli.SettingsSyncContract.replayMarkerKey)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(directory.appendingPathComponent("Muesli.sqlite").path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "DROP TABLE settings_sync_items", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let engine = MuesliCKSyncEngine(store: store)
+
+        let appliedCount = try await engine.handleFetchedRecords([setting, text], state: TestPendingState([]))
+
+        XCTAssertEqual(appliedCount, 1)
+        XCTAssertEqual(try store.textRecordsForSync(recordNames: [local.id])[local.id]?.text, "newer server text")
+        // Settings are read again on the next sync.
+        XCTAssertNil(try store.cloudSyncStateData(forKey: Muesli.SettingsSyncContract.replayMarkerKey))
+    }
+
+    func testFailedNoteSaveDoesNotSkipSettingsInTheSameFetch() async throws {
+        let directory = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = Muesli.SharedStore(containerURL: directory)
+        try store.saveResult(Muesli.DictationResult(requestID: UUID(), text: "older local text", engineIdentifier: "test"))
+        let local = try XCTUnwrap(try store.textRecordsNeedingSync().first)
+        let text = Self.cloudRecord(basedOn: local, text: "newer server text", updatedAt: local.updatedAt.addingTimeInterval(60))
+        let word = Muesli.CustomWord(word: "Kubernetes")
+        let setting = ICloudTextSyncEngine.settingsCloudRecord(from: Muesli.SyncSettingsItem(
+            itemType: .vocabulary,
+            itemID: Muesli.SettingsSyncContract.vocabularyItemID(word.id),
+            payload: Muesli.SettingsSyncContract.payload(known: Muesli.SettingsSyncContract.vocabularyFields(word), base: nil),
+            createdAt: local.createdAt,
+            updatedAt: local.createdAt,
+            isDeleted: false
+        ))
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(directory.appendingPathComponent("Muesli.sqlite").path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "DROP TABLE result_history", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let engine = MuesliCKSyncEngine(store: store)
+
+        do {
+            _ = try await engine.handleFetchedRecords([text, setting], state: TestPendingState([]))
+            XCTFail("The failed note save should still be reported")
+        } catch {}
+
+        XCTAssertNotNil(try store.settingsItemForSync(recordName: setting.recordID.recordName))
+        let downloaded = await engine.downloaded
+        XCTAssertEqual(downloaded, 1)
     }
 
     func testNewerFetchedServerRecordReplacesLocalDirtyRowAndPendingSave() async throws {

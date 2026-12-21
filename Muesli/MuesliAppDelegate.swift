@@ -88,6 +88,10 @@ final class MuesliAppDelegate: NSObject, UIApplicationDelegate {
             CleanupModelDownloader.shared.setBackgroundCompletionHandler(completionHandler)
             return
         }
+        if identifier == CleanupModelDownloader.cohereNanoMetalSessionIdentifier {
+            CleanupModelDownloader.cohereNanoMetal.setBackgroundCompletionHandler(completionHandler)
+            return
+        }
         ModelBackgroundDownloadService.shared.setBackgroundCompletionHandler(completionHandler)
     }
 }

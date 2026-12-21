@@ -510,6 +510,10 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
                 try shared.persist()
             }
         }
+        // Nano's Metal weights go with its MLX files.
+        if model == .cohereTranscribe2Nano {
+            Task { @MainActor in CohereMetalModelStore.shared.remove() }
+        }
     }
 
     static func removeDownloadedModel(at directory: URL) throws {

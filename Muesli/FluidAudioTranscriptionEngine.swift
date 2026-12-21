@@ -36,6 +36,12 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
     private var whisperRuntime: WhisperKitTranscriptionRuntime?
     private var loadedWhisperModel: LocalTranscriptionModel?
     private var cohereEngine: Any?
+    /// Nano on the Metal engine (`CohereNanoMetalEngine`, iOS 26), used while
+    /// Muesli is active. At most one of this and `cohereEngine` is loaded.
+    private var cohereMetal: Any?
+    /// Set when the Metal engine failed to load, so Nano stays on MLX until
+    /// the model changes.
+    private var cohereMetalFailed = false
     private var loadedCohereModel: LocalTranscriptionModel?
     private var isLoadingManager = false
     private var isLoadingStreamingManager = false
@@ -65,6 +71,8 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         loadedWhisperModel = nil
         let hadCohere = cohereEngine != nil
         cohereEngine = nil
+        cohereMetal = nil
+        cohereMetalFailed = false
         loadedCohereModel = nil
         isLoadingManager = false
         isLoadingStreamingManager = false
@@ -83,7 +91,7 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         if model == .fluidSpeechPro { return fluidSpeech != nil }
         if model == .nemotron35 { return nemotronManager != nil }
         if model.cohereVariant != nil {
-            return loadedCohereModel == model && cohereEngine != nil
+            return loadedCohereModel == model && (cohereEngine != nil || cohereMetal != nil)
         }
         if model.family == .whisper {
             return loadedWhisperModel == model && whisperRuntime != nil
@@ -116,6 +124,8 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         loadedWhisperModel = nil
         let hadCohere = cohereEngine != nil
         cohereEngine = nil
+        cohereMetal = nil
+        cohereMetalFailed = false
         loadedCohereModel = nil
         isLoadingManager = false
         isLoadingStreamingManager = false
@@ -146,7 +156,12 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             guard #available(iOS 18, *) else { throw CocoaError(.featureUnsupported) }
             let model = selectedModel
             let generation = modelGeneration
-            _ = try await loadedCohereEngine(for: model, generation: generation, progress: progress)
+            if #available(iOS 26, *),
+               try await loadedCohereMetal(for: model, generation: generation, progress: progress) != nil {
+                // Loaded on the Metal engine.
+            } else {
+                _ = try await loadedCohereEngine(for: model, generation: generation, progress: progress)
+            }
         } else if selectedModel == .canary1bV2 {
             _ = try await loadedCanaryManager(progress: progress)
         } else if selectedModel == .fluidSpeechPro {
@@ -480,6 +495,8 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         defer { if generation == modelGeneration { isLoadingCohere = false } }
         let directory = try localModelDirectory(for: model)
         progress?(0.9, "Loading downloaded model...")
+        // Keep one copy of the model in memory.
+        cohereMetal = nil
         // Load safetensors on CPU into Apple Silicon unified memory so loading
         // never submits Metal GPU commands if the app transitions to background.
         let engine = try Stream.withNewDefaultStream(device: .cpu) {
@@ -505,13 +522,20 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         try Task.checkCancellation()
         guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
         let samples = try AudioConverter().resampleAudioFile(audioURL)
+        let mode: CohereTranscribeMode = MuesliPreferences.fillerWordRemovalEnabled ? .clean : .verbatim
+        if #available(iOS 26, *),
+           let metal = try await loadedCohereMetal(for: model, generation: generation, progress: { fraction, message in
+               progress?(.init(fractionCompleted: fraction, message: message))
+           }) {
+            return try await transcribeWithCohereMetal(metal, samples: samples, model: model, generation: generation,
+                                                       mode: mode, progress: progress)
+        }
         let engine = try await loadedCohereEngine(for: model, generation: generation) { fraction, message in
             progress?(.init(fractionCompleted: fraction, message: message))
         }
         try Task.checkCancellation()
         guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
         progress?(.init(fractionCompleted: 0, message: "Transcribing"))
-        let mode: CohereTranscribeMode = MuesliPreferences.fillerWordRemovalEnabled ? .clean : .verbatim
         let output = try engine.transcribe(
             samples: samples,
             language: .defaultLanguage,
@@ -529,6 +553,146 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             duration: Double(samples.count) / 16_000,
             tokens: output.tokens
         )
+    }
+
+    /// Nano on the Metal engine, loaded and warmed. Nil when Muesli isn't
+    /// active, the model isn't Nano, its Metal weights aren't downloaded yet,
+    /// or the engine failed to load here; Cohere then uses MLX. Asking also
+    /// starts the weights download when it's needed.
+    @available(iOS 26, *)
+    private func loadedCohereMetal(
+        for model: LocalTranscriptionModel,
+        generation: UUID,
+        progress: (@Sendable (Double, String?) -> Void)?
+    ) async throws -> CohereNanoMetalEngine? {
+        guard model == .cohereTranscribe2Nano, CohereNanoMetalSupport.isEnabled, !cohereMetalFailed else { return nil }
+        await MainActor.run { CohereMetalModelStore.shared.downloadIfNeeded() }
+        guard CohereMetalModelStore.isReady else { return nil }
+        await MLXGPUExecutionPolicy.shared.refreshAndObserve()
+        guard MLXGPUExecutionPolicy.shared.allowsGPU else { return nil }
+        while isLoadingCohere {
+            try await Task.sleep(for: .milliseconds(150))
+            guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+        }
+        try Task.checkCancellation()
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+        if let existing = cohereMetal as? CohereNanoMetalEngine, loadedCohereModel == model {
+            return existing
+        }
+        isLoadingCohere = true
+        defer { if generation == modelGeneration { isLoadingCohere = false } }
+        progress?(0.9, "Loading downloaded model...")
+        // Keep one copy of the model in memory.
+        if cohereEngine != nil {
+            cohereEngine = nil
+            MLX.Memory.clearCache()
+        }
+        let started = ContinuousClock.now
+        let engine: CohereNanoMetalEngine
+        do {
+            engine = try CohereNanoMetalEngine(directory: CohereMetalModelStore.directory)
+            try MLXGPUExecutionPolicy.shared.withGPUPermission(synchronizeOnExit: {}) { try engine.warm() }
+        } catch is CohereGPUInterruptedError {
+            // Muesli left the foreground while loading; MLX takes this one.
+            return nil
+        } catch {
+            cohereMetalFailed = true
+            KeyboardDiagnosticsLog.record("cohere.metal", [
+                "outcome": "load_failed",
+                "error": String(describing: type(of: error)),
+            ])
+            return nil
+        }
+        try Task.checkCancellation()
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+        cohereMetal = engine
+        loadedCohereModel = model
+        KeyboardDiagnosticsLog.record("cohere.metal", [
+            "outcome": "loaded",
+            "load_ms": String(Self.milliseconds(started.duration(to: .now))),
+        ])
+        progress?(1, "\(model.shortName) ready")
+        return engine
+    }
+
+    /// Transcribes with the Metal engine one chunk at a time. If Muesli leaves
+    /// the foreground part way through, the rest of the file goes to MLX on
+    /// the CPU, so a meeting or keyboard dictation still finishes.
+    @available(iOS 26, *)
+    private func transcribeWithCohereMetal(
+        _ metal: CohereNanoMetalEngine,
+        samples: [Float],
+        model: LocalTranscriptionModel,
+        generation: UUID,
+        mode: CohereTranscribeMode,
+        progress: (@Sendable (TranscriptionProgressUpdate) -> Void)?
+    ) async throws -> DetailedTranscriptionResult {
+        let started = ContinuousClock.now
+        progress?(.init(fractionCompleted: 0, message: "Transcribing"))
+        let ranges = CohereTranscribeUtils.pauseAlignedChunkRanges(
+            samples: samples, maxChunkSamples: CohereNanoMetalSupport.maxChunkSamples)
+        let total = Double(max(samples.count, 1))
+        var outputs: [(text: String, tokens: [TimedTranscriptToken]?)] = []
+        var next = 0
+        while next < ranges.count {
+            try Task.checkCancellation()
+            guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+            let range = ranges[next]
+            do {
+                // didEnterBackground waits for a chunk in flight, so Metal
+                // never runs in the background.
+                let output = try MLXGPUExecutionPolicy.shared.withGPUPermission(synchronizeOnExit: {}) {
+                    try metal.transcribe(samples[range], startSample: range.lowerBound, language: .defaultLanguage,
+                                         mode: mode, wordTiming: true)
+                }
+                outputs.append(output)
+                next += 1
+                progress?(.init(fractionCompleted: Double(range.upperBound) / total, message: "Transcribing"))
+            } catch is CohereGPUInterruptedError {
+                break
+            }
+        }
+        let metalMilliseconds = Self.milliseconds(started.duration(to: .now))
+        if next < ranges.count {
+            let start = ranges[next].lowerBound
+            let mlx = try await loadedCohereEngine(for: model, generation: generation, progress: nil)
+            try Task.checkCancellation()
+            guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+            let done = Double(start) / total
+            let rest = try mlx.transcribe(
+                samples: Array(samples[start...]),
+                language: .defaultLanguage,
+                mode: mode,
+                wordTiming: true,
+                gpuPolicy: MLXGPUExecutionPolicy.shared
+            ) { fraction in
+                progress?(.init(fractionCompleted: done + (1 - done) * fraction, message: "Transcribing"))
+            }
+            let offset = Double(start) / 16_000
+            let shifted = rest.tokens.map {
+                TimedTranscriptToken(token: $0.token, startTime: $0.startTime + offset,
+                                     endTime: $0.endTime + offset, confidence: $0.confidence)
+            }
+            outputs.append((rest.text, shifted.isEmpty ? nil : shifted))
+        }
+        let joined = CohereTranscribeUtils.joinChunkTranscriptsWithTimings(outputs)
+        KeyboardDiagnosticsLog.record("cohere.metal", [
+            "outcome": next < ranges.count ? "moved_to_mlx" : "used",
+            "ms": String(metalMilliseconds),
+            "audio_ms": String(Int(Double(samples.count) / 16)),
+            "chunks": String(ranges.count),
+            "chunks_on_metal": String(next),
+        ])
+        progress?(.init(fractionCompleted: 1, message: "Transcription complete"))
+        return DetailedTranscriptionResult(
+            text: joined.text.trimmingCharacters(in: .whitespacesAndNewlines),
+            duration: Double(samples.count) / 16_000,
+            tokens: joined.tokens
+        )
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        Int(duration.components.seconds * 1_000 + duration.components.attoseconds / 1_000_000_000_000_000)
     }
 
     /// Canary transcribes in one language: the phone's preferred language, if

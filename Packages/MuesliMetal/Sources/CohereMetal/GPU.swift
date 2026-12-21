@@ -71,7 +71,7 @@ public final class GPU {
         let detected = GPUProfile.detect(device: device)
         self.profile = detected.profile
         self.gpuCoreCount = detected.coreCount
-        guard let url = Bundle.module.url(forResource: "Kernels", withExtension: "metal") else {
+        guard let url = Bundle.module.url(forResource: "Kernels.metal", withExtension: "txt") else {
             throw EngineError.missingKernels
         }
         library = try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: Self.metal4Options())

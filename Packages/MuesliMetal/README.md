@@ -14,8 +14,12 @@ from `Muesli-HQ/muesli` at `f6700c551b5ea4d8f2c942a881e708f62218bdf7`
 
 - `Qwen35Metal/Qwen35MetalEngine.swift`: the fast-math check names iOS 18 as well as
   macOS 15, because `MTLCompileOptions.mathMode` needs iOS 18.
+- The kernel sources end in `.metal.txt` (`Kernels.metal.txt`, `Alignment.metal.txt`), and
+  `GPU.swift`, `AlignmentHeads.swift` and `Qwen35MetalEngine.swift` load them under those
+  names. The engines compile them at runtime; with a `.metal` extension, Xcode 26 also
+  compiles them at build time for iOS 17, which has no Metal 4 tensor ops, and the build fails.
 
-Everything else is unchanged. When copying a newer version from macOS, keep this change and
+Everything else is unchanged. When copying a newer version from macOS, keep these changes and
 update the commit above.
 
 ## iOS constraints

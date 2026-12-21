@@ -44,6 +44,11 @@ final class CohereMetalModelStore {
 
     private(set) var isDownloading = false
     private let downloader = CleanupModelDownloader.cohereNanoMetal
+    /// Whether the device check that runs before a download is in progress.
+    private var isCheckingDevice = false
+    /// Changes when Nano is removed, so a device check that finishes later
+    /// can't start a download for it.
+    private var removals = 0
 
     private init() {
         downloader.onEvent = { event in
@@ -58,10 +63,14 @@ final class CohereMetalModelStore {
     /// Starts the download if this phone can run the engine and the files
     /// aren't there yet. Safe to call often.
     func downloadIfNeeded() {
-        guard !isDownloading, !Self.isReady else { return }
+        guard !isCheckingDevice, !isDownloading, !Self.isReady else { return }
+        isCheckingDevice = true
+        let removalsAtStart = removals
         Task {
-            guard await CohereNanoMetalSupport.deviceCanRun() else { return }
-            guard !isDownloading, !Self.isReady else { return }
+            let canRun = await CohereNanoMetalSupport.deviceCanRun()
+            guard removals == removalsAtStart else { return }
+            isCheckingDevice = false
+            guard canRun, !isDownloading, !Self.isReady else { return }
             isDownloading = true
             downloader.start()
         }
@@ -69,6 +78,8 @@ final class CohereMetalModelStore {
 
     /// Called when Nano is removed.
     func remove() {
+        removals += 1
+        isCheckingDevice = false
         downloader.cancel()
         CleanupModelFiles.removeAll(for: .cohereNanoMetal)
         isDownloading = false

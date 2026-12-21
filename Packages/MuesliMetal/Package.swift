@@ -20,7 +20,7 @@ let package = Package(
         .target(
             name: "CohereMetal",
             path: "Sources/CohereMetal",
-            resources: [.copy("Kernels.metal"), .copy("Alignment.metal"), .copy("LICENSE")]
+            resources: [.copy("Kernels.metal.txt"), .copy("Alignment.metal.txt"), .copy("LICENSE")]
         ),
         // Speculative n-gram verification shared by the text engines.
         .target(
@@ -32,7 +32,7 @@ let package = Package(
             name: "Qwen35Metal",
             dependencies: ["PromptLookupDecoding"],
             path: "Sources/Qwen35Metal",
-            resources: [.copy("Kernels.metal")]
+            resources: [.copy("Kernels.metal.txt")]
         ),
     ]
 )

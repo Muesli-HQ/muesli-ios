@@ -524,11 +524,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         let samples = try AudioConverter().resampleAudioFile(audioURL)
         let mode: CohereTranscribeMode = MuesliPreferences.fillerWordRemovalEnabled ? .clean : .verbatim
         if #available(iOS 26, *),
-           let metal = try await loadedCohereMetal(for: model, generation: generation, progress: { fraction, message in
-               progress?(.init(fractionCompleted: fraction, message: message))
-           }) {
-            return try await transcribeWithCohereMetal(metal, samples: samples, model: model, generation: generation,
-                                                       mode: mode, progress: progress)
+           let result = try await transcribeWithCohereMetal(samples: samples, model: model, generation: generation,
+                                                            mode: mode, progress: progress) {
+            return result
         }
         let engine = try await loadedCohereEngine(for: model, generation: generation) { fraction, message in
             progress?(.init(fractionCompleted: fraction, message: message))
@@ -601,7 +599,7 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         do {
             engine = try CohereNanoMetalEngine(directory: CohereMetalModelStore.directory)
             try MLXGPUExecutionPolicy.shared.withGPUPermission(synchronizeOnExit: {}) { try engine.warm() }
-        } catch is CohereGPUInterruptedError {
+        } catch let error where error is CohereGPUInterruptedError || !MLXGPUExecutionPolicy.shared.allowsGPU {
             // Muesli left the foreground while loading; MLX takes this one.
             return nil
         } catch {
@@ -624,18 +622,23 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         return engine
     }
 
-    /// Transcribes with the Metal engine one chunk at a time. If Muesli leaves
-    /// the foreground part way through, the rest of the file goes to MLX on
-    /// the CPU, so a meeting or keyboard dictation still finishes.
+    /// Transcribes with the Metal engine one chunk at a time, or returns nil
+    /// when that engine can't be used. If Muesli leaves the foreground part
+    /// way through, the rest of the file goes to MLX on the CPU, so a meeting
+    /// or keyboard dictation still finishes.
     @available(iOS 26, *)
     private func transcribeWithCohereMetal(
-        _ metal: CohereNanoMetalEngine,
         samples: [Float],
         model: LocalTranscriptionModel,
         generation: UUID,
         mode: CohereTranscribeMode,
         progress: (@Sendable (TranscriptionProgressUpdate) -> Void)?
-    ) async throws -> DetailedTranscriptionResult {
+    ) async throws -> DetailedTranscriptionResult? {
+        // Held only here, so it can be released before MLX loads.
+        var metal = try await loadedCohereMetal(for: model, generation: generation) { fraction, message in
+            progress?(.init(fractionCompleted: fraction, message: message))
+        }
+        if metal == nil { return nil }
         let started = ContinuousClock.now
         progress?(.init(fractionCompleted: 0, message: "Transcribing"))
         let ranges = CohereTranscribeUtils.pauseAlignedChunkRanges(
@@ -647,22 +650,27 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             try Task.checkCancellation()
             guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
             let range = ranges[next]
+            guard let engine = metal else { break }
             do {
                 // didEnterBackground waits for a chunk in flight, so Metal
                 // never runs in the background.
                 let output = try MLXGPUExecutionPolicy.shared.withGPUPermission(synchronizeOnExit: {}) {
-                    try metal.transcribe(samples[range], startSample: range.lowerBound, language: .defaultLanguage,
-                                         mode: mode, wordTiming: true)
+                    try engine.transcribe(samples[range], startSample: range.lowerBound, language: .defaultLanguage,
+                                          mode: mode, wordTiming: true)
                 }
                 outputs.append(output)
                 next += 1
                 progress?(.init(fractionCompleted: Double(range.upperBound) / total, message: "Transcribing"))
-            } catch is CohereGPUInterruptedError {
+            } catch let error where error is CohereGPUInterruptedError || !MLXGPUExecutionPolicy.shared.allowsGPU {
+                // Muesli left the foreground, before or during this chunk,
+                // and iOS refuses GPU work in the background.
                 break
             }
         }
         let metalMilliseconds = Self.milliseconds(started.duration(to: .now))
         if next < ranges.count {
+            // Free the Metal copy before MLX loads, so only one is in memory.
+            metal = nil
             let start = ranges[next].lowerBound
             let mlx = try await loadedCohereEngine(for: model, generation: generation, progress: nil)
             try Task.checkCancellation()

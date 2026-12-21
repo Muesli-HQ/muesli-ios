@@ -286,7 +286,7 @@ public final class Qwen35MetalEngine {
         self.eosTokenID = cfg.eos_token_id
         self.rmsNormEps = cfg.rms_norm_eps
 
-        guard let kernelURL = Bundle.module.url(forResource: "Kernels", withExtension: "metal") else {
+        guard let kernelURL = Bundle.module.url(forResource: "Kernels.metal", withExtension: "txt") else {
             throw Qwen35MetalError.missingKernels
         }
         let source = try String(contentsOf: kernelURL, encoding: .utf8)

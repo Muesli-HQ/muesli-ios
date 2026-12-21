@@ -536,6 +536,8 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         try Task.checkCancellation()
         guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
         progress?(.init(fractionCompleted: 0, message: "Transcribing"))
+        let started = ContinuousClock.now
+        let gpuAtStart = MLXGPUExecutionPolicy.shared.allowsGPU
         let output = try engine.transcribe(
             samples: samples,
             language: .defaultLanguage,
@@ -547,6 +549,13 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         }
         try Task.checkCancellation()
         guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
+        // Same fields as `cohere.metal`, so the two runtimes can be compared.
+        KeyboardDiagnosticsLog.record("cohere.mlx", [
+            "outcome": "used",
+            "ms": String(Self.milliseconds(started.duration(to: .now))),
+            "audio_ms": String(Int(Double(samples.count) / 16)),
+            "gpu": gpuAtStart ? "1" : "0",
+        ])
         progress?(.init(fractionCompleted: 1, message: "Transcription complete"))
         return DetailedTranscriptionResult(
             text: output.text.trimmingCharacters(in: .whitespacesAndNewlines),

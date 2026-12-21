@@ -65,7 +65,8 @@ final class QwenCleanupMetal {
         )
         return Generation(
             raw: tokenizer.decode(tokenIds: result.tokens, skipSpecialTokens: false),
-            inputTokens: ids.count,
+            // Like MLX, count only what follows the cached instructions.
+            inputTokens: max(ids.count - prefixLength, 0),
             outputTokens: result.tokens.count,
             completed: result.stopReason == .stop,
             draftTokensAccepted: result.pldStats?.acceptedDraftTokens ?? 0

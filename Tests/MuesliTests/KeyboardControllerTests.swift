@@ -373,7 +373,14 @@ final class KeyboardControllerTests: XCTestCase {
 
         // While the app records, it can't take a new start, but it still runs
         // this dictation with its model.
-        try store.saveKeyboardRuntimeStatus(recordingStatus(level: 0.4))
+        try store.saveKeyboardRuntimeStatus(.init(
+            isActive: true,
+            activeRequestID: requestID,
+            phase: .recording,
+            supportsBackgroundStart: false,
+            canAcceptStartCommand: false,
+            inputLevel: 0.4
+        ))
         controller.prepareInitialPresentationState()
         XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano", "the chip doesn't flip mid-recording")
 
@@ -384,6 +391,32 @@ final class KeyboardControllerTests: XCTestCase {
             updatedAt: Date().addingTimeInterval(-60)
         ))
         controller.prepareInitialPresentationState()
+        XCTAssertEqual(controller.readyTranscriptionModels, [redux, apple])
+        XCTAssertEqual(controller.modelChipTitle, "Apple Speech")
+    }
+
+    func testAppOnlyModelsExpireWhenMuesliGoesQuiet() throws {
+        func option(_ id: String, _ name: String) -> KeyboardTranscriptionModelOption {
+            .init(rawValue: id, displayName: name, shortName: name, capabilityLabel: "", isReady: true)
+        }
+        let redux = option("parakeet-redux", "Redux")
+        let nano = option("cohere-transcribe-2-nano", "Cohere 2 Nano")
+        let apple = option("apple-speech", "Apple Speech")
+        try store.saveKeyboardModelCatalog(.init(
+            selectedRawValue: nano.rawValue,
+            models: [redux, nano, apple],
+            canSelectModels: true
+        ))
+        controller.keyboardRunnableModelIDs = { ["parakeet-redux"] }
+        let lastStatus = Date()
+        try store.saveKeyboardRuntimeStatus(.init(isActive: true, supportsBackgroundStart: true, updatedAt: lastStatus))
+        controller.prepareInitialPresentationState()
+
+        controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(5))
+        XCTAssertEqual(controller.readyTranscriptionModels, [redux, nano, apple], "a recent status keeps app models")
+
+        // iOS ended Muesli: no new status arrives, and the heartbeat expires it.
+        controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(16))
         XCTAssertEqual(controller.readyTranscriptionModels, [redux, apple])
         XCTAssertEqual(controller.modelChipTitle, "Apple Speech")
     }

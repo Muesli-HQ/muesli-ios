@@ -54,6 +54,9 @@ final class KeyboardController {
     /// has ready runs there. Unlike `canUseRuntimeStart`, this stays true
     /// while that session records and transcribes.
     private var appRunsDictation = false
+    /// When the status behind `appRunsDictation` was written. No view reads
+    /// it, so it is kept out of observation.
+    @ObservationIgnored private var runtimeStatusUpdatedAt: Date?
     /// Records and transcribes inside the keyboard (opt-in). Nil in tests that
     /// exercise only the Muesli handoff.
     var inKeyboardDictation: (any InKeyboardDictating)?
@@ -568,6 +571,7 @@ final class KeyboardController {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self else { return }
                 self.publishVisibilityHeartbeat()
+                self.expireStaleAppDictation()
             }
         }
         eventObservationTask?.cancel()
@@ -591,6 +595,19 @@ final class KeyboardController {
                 }
             }
         }
+    }
+
+    /// If iOS ends Muesli while the keyboard stays open, no further status
+    /// arrives to clear `appRunsDictation`, so the menu would keep offering
+    /// app-only models. The heartbeat calls this to drop them once the last
+    /// status is stale. It only compares the clock: no read, write or event,
+    /// and it changes state once, so the keyboard doesn't redraw every tick.
+    func expireStaleAppDictation(now: Date = .now) {
+        guard appRunsDictation,
+              let updatedAt = runtimeStatusUpdatedAt,
+              now.timeIntervalSince(updatedAt) >= handoffRecoveryPolicy.runtimeFreshnessInterval
+        else { return }
+        appRunsDictation = false
     }
 
     func publishVisibilityHeartbeat() {
@@ -994,6 +1011,7 @@ final class KeyboardController {
         } ?? false
         canUseRuntimeStart = isRuntimeFresh && runtimeStatus?.canAcceptStartCommand == true
         appRunsDictation = isRuntimeFresh && runtimeStatus?.isActive == true
+        runtimeStatusUpdatedAt = runtimeStatus?.updatedAt
 
         guard activeRequestID == nil, canUseRuntimeStart else { return }
         guard let runtimeRequestID = runtimeStatus?.activeRequestID,

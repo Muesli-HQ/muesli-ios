@@ -573,6 +573,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         progress: (@Sendable (Double, String?) -> Void)?
     ) async throws -> CohereNanoMetalEngine? {
         guard model == .cohereTranscribe2Nano, CohereNanoMetalSupport.isEnabled, !cohereMetalFailed else { return nil }
+        // A model switch cancels preparation; don't start a download for the old model.
+        try Task.checkCancellation()
+        guard generation == modelGeneration, selectedModel == model else { throw CancellationError() }
         await MainActor.run { CohereMetalModelStore.shared.downloadIfNeeded() }
         guard CohereMetalModelStore.isReady else { return nil }
         await MLXGPUExecutionPolicy.shared.refreshAndObserve()

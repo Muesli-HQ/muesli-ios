@@ -569,6 +569,12 @@ final class MuesliSmokeUITests: XCTestCase {
         XCTAssertTrue(longFormBadge.exists)
         XCTAssertTrue(playAudio.exists)
 
+        // The first preview can sit under the floating tab bar, which would
+        // take the tap, so scroll it up first.
+        let window = app.windows.firstMatch
+        for _ in 0..<3 where readMore.frame.maxY > window.frame.height * 0.7 {
+            app.swipeUp()
+        }
         readMore.tap()
 
         XCTAssertTrue(app.buttons[readMore.identifier].waitForExistence(timeout: 3))

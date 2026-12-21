@@ -80,7 +80,7 @@ final class CohereMetalModelStore {
     func remove() {
         removals += 1
         isCheckingDevice = false
-        downloader.cancel()
+        downloader.cancel(removingInstalledFiles: true)
         CleanupModelFiles.removeAll(for: .cohereNanoMetal)
         isDownloading = false
     }

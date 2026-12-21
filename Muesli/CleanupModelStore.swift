@@ -297,7 +297,11 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
         }
     }
 
-    func cancel() {
+    /// Stops the download and deletes its partial files. With
+    /// `removingInstalledFiles`, also deletes the installed model, after any
+    /// install step already queued, so a download that was finishing can't
+    /// leave it behind.
+    func cancel(removingInstalledFiles: Bool = false) {
         session.getAllTasks { tasks in
             self.queue.async {
                 self.isCancelling = true
@@ -309,6 +313,9 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
                 // Cancel discards the download, so finished files don't stay
                 // on disk with no way to delete them.
                 try? FileManager.default.removeItem(at: self.staging)
+                if removingInstalledFiles {
+                    try? FileManager.default.removeItem(at: CleanupModelFiles.directory(for: self.release))
+                }
                 self.emit(.cancelled)
             }
         }

@@ -62,8 +62,10 @@ enum MuesliPreferences {
         bool(for: liveActivitiesForMeetingsKey, defaultValue: true)
     }
 
+    /// Keeps Muesli's mic on between keyboard dictations, so the keyboard can
+    /// use the app's models. Off by default: the keyboard records by itself.
     static var keyboardSessionModeEnabled: Bool {
-        bool(for: keyboardSessionModeKey, defaultValue: true)
+        bool(for: keyboardSessionModeKey, defaultValue: false)
     }
 
     static var fillerWordRemovalEnabled: Bool {

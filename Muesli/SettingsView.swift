@@ -12,7 +12,7 @@ struct SettingsView: View {
 
     @AppStorage(MuesliPreferences.liveActivitiesForDictationsKey) private var liveActivitiesForDictations = true
     @AppStorage(MuesliPreferences.liveActivitiesForMeetingsKey) private var liveActivitiesForMeetings = true
-    @AppStorage(MuesliPreferences.keyboardSessionModeKey) private var keyboardSessionMode = true
+    @AppStorage(MuesliPreferences.keyboardSessionModeKey) private var keyboardSessionMode = false
     @AppStorage(MuesliPreferences.recordingMicrophonePreferenceKey) private var microphonePreference = RecordingMicrophonePreference.automatic.rawValue
     @AppStorage(MuesliPreferences.keepDictationAudioRecordingsKey) private var keepDictationAudioRecordings = false
     @AppStorage(MuesliPreferences.longVoiceNoteModeEnabledKey) private var longVoiceNoteModeEnabled = true
@@ -288,8 +288,8 @@ struct SettingsView: View {
                     Divider().overlay(MuesliTheme.surfaceBorder)
                     SettingsToggleRow(
                         icon: "keyboard.badge.ellipsis",
-                        title: "Turn mic off after each dictation",
-                        detail: keyboardSessionModeDetail,
+                        title: "Keep keyboard mic on",
+                        detail: "The keyboard records through Muesli, so it can use models too large for the keyboard, like Cohere. Keeps the mic on in the background, which uses more battery.",
                         isOn: keyboardSessionBinding
                     )
                     if coordinator.isKeyboardMicOn {
@@ -349,13 +349,9 @@ struct SettingsView: View {
     }
 
     private var keyboardSessionBinding: Binding<Bool> {
-        Binding(get: { !keyboardSessionMode }, set: { stopAfterEach in
-            coordinator.setKeyboardSessionModeEnabled(!stopAfterEach)
+        Binding(get: { keyboardSessionMode }, set: { keepOn in
+            coordinator.setKeyboardSessionModeEnabled(keepOn)
         })
-    }
-
-    private var keyboardSessionModeDetail: String {
-        "Only applies when the keyboard records through the Muesli app."
     }
 
     private var meetingSettings: some View {

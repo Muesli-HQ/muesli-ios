@@ -48,6 +48,8 @@ packages:
   WhisperKit:
     url: https://github.com/argmaxinc/WhisperKit.git
     revision: 80d96762fa727f816ffceab76a6529cd12c2726f
+  MuesliMetal:
+    path: Packages/MuesliMetal
 
 targets:
   MuesliDevShare:
@@ -121,6 +123,11 @@ targets:
         product: Tokenizers
       - package: SwiftTransformers
         product: Hub
+      # Metal engines shared with macOS: Qwen cleanup and Cohere Nano while the app is active.
+      - package: MuesliMetal
+        product: Qwen35Metal
+      - package: MuesliMetal
+        product: CohereMetal
       - sdk: libsqlite3.tbd
 
   # Side-by-side physical-device lane for validating changes against the
@@ -171,6 +178,11 @@ targets:
         product: Tokenizers
       - package: SwiftTransformers
         product: Hub
+      # Metal engines shared with macOS: Qwen cleanup and Cohere Nano while the app is active.
+      - package: MuesliMetal
+        product: Qwen35Metal
+      - package: MuesliMetal
+        product: CohereMetal
       - sdk: libsqlite3.tbd
 
   MuesliLiveActivityExtension:

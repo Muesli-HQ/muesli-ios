@@ -45,7 +45,6 @@ struct DictationView: View {
                         .buttonStyle(.plain)
                         .accessibilityHint("Opens activity insights")
                         .accessibilityIdentifier("dashboard.insights")
-                    keyboardSessionHomeControl
                     if shouldShowActionButtonInvitation {
                         actionButtonInvitation
                     }
@@ -209,38 +208,6 @@ struct DictationView: View {
             meetings: formattedCompactCount(snapshot.meetings),
             streak: "\(snapshot.currentStreak)"
         )
-    }
-
-    private var keyboardMicBinding: Binding<Bool> {
-        Binding(
-            get: { coordinator.isKeyboardMicOn || coordinator.keyboardSessionStatusText == "Starting" },
-            set: { enabled in
-                if enabled {
-                    coordinator.setKeyboardSessionModeEnabled(true)
-                } else {
-                    Task { await coordinator.turnOffKeyboardMic() }
-                }
-            }
-        )
-    }
-
-    private var keyboardSessionHomeControl: some View {
-        MuesliSurface(
-            cornerRadius: MuesliTheme.cornerMedium,
-            tint: coordinator.isKeyboardMicOn ? MuesliTheme.success : MuesliTheme.accent,
-            isInteractive: true
-        ) {
-            Toggle(isOn: keyboardMicBinding) {
-                Label("Keyboard mic", systemImage: "mic.fill")
-                    .font(MuesliTheme.callout())
-                    .foregroundStyle(MuesliTheme.textPrimary)
-            }
-            .tint(MuesliTheme.success)
-            .frame(minHeight: 44)
-            .padding(.horizontal, MuesliTheme.spacing12)
-            .padding(.vertical, MuesliTheme.spacing4)
-            .accessibilityHint("Turn on to keep the mic ready. Turn off to end the current mic session.")
-        }
     }
 
     private func formattedCompactCount(_ value: Int) -> String {

@@ -1,17 +1,24 @@
 # Keyboard microphone sessions
 
-Keyboard dictation starts an app-owned microphone session when persistence is
-enabled (the default). The first activation opens Muesli; the user returns to the
-host app manually. Subsequent dictations use the running microphone without
-switching apps. Automatic app return is outside this change.
+The keyboard records by itself (see the in-keyboard dictation notes). An app-owned
+microphone session is opt-in: with Keep keyboard mic on, keyboard dictation records
+through Muesli and can use models too large for the keyboard, such as Cohere. When
+the setting is off (the default), Muesli's mic runs only for the dictation that needed
+it, for example a handoff when in-keyboard capture is unavailable. The first
+activation opens Muesli; the user returns to the host app manually. Subsequent
+dictations use the running microphone without switching apps.
 
 ## Controls and preference
 
-Home has a compact Keyboard mic toggle. On enables persistence and starts the
-session; Off ends the current session without changing the saved preference.
-Settings exposes the inverse preference, Turn mic off after each dictation.
-Mic-off is also available from the handoff screen, Settings, Lock Screen, and
-expanded Dynamic Island. Launching the app alone never activates the microphone.
+Settings > Keyboard has Keep keyboard mic on, off by default. Turning it on saves
+the preference and starts the session; turning it off ends the session. Turn mic off
+ends the current session without changing the preference, and is available from
+the handoff screen, Settings, Lock Screen, and expanded Dynamic Island. Launching
+the app alone never activates the microphone.
+
+Notepad records its next part while the last one transcribes only when the setting
+is on, because that uses the same standby microphone. Otherwise each part waits for
+the previous one to finish.
 
 The canonical preference remains `muesli.keyboardSession.enabled`. If an experimental
 development build saved `muesli.keyboardSession.keepReadyBetweenDictations`, its

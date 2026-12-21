@@ -5795,7 +5795,10 @@ final class DictationCoordinator {
                     try? store.saveStatus(.idle)
                     return
                 }
-                if isKeyboardSessionArmed {
+                // Only dictation from the keyboard hands text back to it. A
+                // voice note made in Muesli would otherwise show "Swipe back
+                // to your app" while it saves.
+                if startedFromKeyboard, isKeyboardSessionArmed {
                     transitionKeyboardSession(.transcribing(request.id))
                 }
                 let completedSession = activeSession ?? session

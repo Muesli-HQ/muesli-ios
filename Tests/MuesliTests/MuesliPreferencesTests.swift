@@ -16,7 +16,7 @@ final class MuesliPreferencesTests: XCTestCase {
         XCTAssertTrue(defaults.bool(forKey: MuesliPreferences.keyboardSessionModeKey))
     }
 
-    func testKeyboardPersistenceDefaultsOnButPreservesExplicitOptOut() {
+    func testKeyboardPersistenceDefaultsOffButPreservesExplicitOptIn() {
         let defaults = UserDefaults.standard
         let key = MuesliPreferences.keyboardSessionModeKey
         let original = defaults.object(forKey: key)
@@ -25,9 +25,9 @@ final class MuesliPreferencesTests: XCTestCase {
             else { defaults.removeObject(forKey: key) }
         }
         defaults.removeObject(forKey: key)
-        XCTAssertTrue(MuesliPreferences.keyboardSessionModeEnabled)
-        defaults.set(false, forKey: key)
         XCTAssertFalse(MuesliPreferences.keyboardSessionModeEnabled)
+        defaults.set(true, forKey: key)
+        XCTAssertTrue(MuesliPreferences.keyboardSessionModeEnabled)
     }
 
     func testLongVoiceNoteThresholdClampsToSupportedRange() {

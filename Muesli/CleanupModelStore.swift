@@ -26,6 +26,8 @@ struct CleanupModelRelease: Sendable {
     let repo: String
     let revision: String
     let files: [File]
+    /// The folder the model's own folder goes in.
+    var root: URL = CleanupModelFiles.root
 
     var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
     var folderName: String { repo.split(separator: "/").last.map(String.init) ?? repo }
@@ -134,12 +136,12 @@ enum CleanupModelFiles {
     static let markerName = ".muesli-installed"
 
     static func directory(for release: CleanupModelRelease) -> URL {
-        root.appendingPathComponent(release.folderName, isDirectory: true)
+        release.root.appendingPathComponent(release.folderName, isDirectory: true)
     }
 
     /// Checked files collect here until the whole model is present.
     static func stagingDirectory(for release: CleanupModelRelease) -> URL {
-        root.appendingPathComponent(release.folderName + ".partial", isDirectory: true)
+        release.root.appendingPathComponent(release.folderName + ".partial", isDirectory: true)
     }
 
     static var root: URL {
@@ -193,7 +195,7 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
         case failed(String)
     }
 
-    static let shared = CleanupModelDownloader()
+    static let shared = CleanupModelDownloader(release: .qwen08V15, sessionIdentifier: sessionIdentifier)
     static let sessionIdentifier = "\(Bundle.main.bundleIdentifier ?? "com.phequals7.muesli.ios").cleanup-model-downloads"
 
     /// Set once by `CleanupModelStore`; called on `queue`.
@@ -202,8 +204,8 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
         set { queue.sync { eventHandler = newValue } }
     }
 
-    private let release = CleanupModelRelease.qwen08V15
-    private let queue = DispatchQueue(label: "com.phequals7.muesli.cleanup-model-download")
+    private let release: CleanupModelRelease
+    private let queue: DispatchQueue
     private var eventHandler: (@Sendable (Event) -> Void)?
     private var receivedBytes: [String: Int64] = [:]
     private var isCancelling = false
@@ -215,8 +217,8 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
 
     private var session: URLSession!
 
-    private static func makeSession(delegate: CleanupModelDownloader, queue: DispatchQueue) -> URLSession {
-        let configuration = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
+    private static func makeSession(delegate: CleanupModelDownloader, identifier: String, queue: DispatchQueue) -> URLSession {
+        let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         configuration.allowsCellularAccess = true
@@ -230,10 +232,13 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
 
     private var staging: URL { CleanupModelFiles.stagingDirectory(for: release) }
 
-    private override init() {
+    /// One downloader per release, each with its own background session.
+    init(release: CleanupModelRelease, sessionIdentifier: String) {
+        self.release = release
+        queue = DispatchQueue(label: "com.phequals7.muesli.model-download.\(release.folderName)")
         super.init()
         // Creating the session reconnects to downloads iOS kept running while the app was closed.
-        session = Self.makeSession(delegate: self, queue: queue)
+        session = Self.makeSession(delegate: self, identifier: sessionIdentifier, queue: queue)
     }
 
     /// Called from the app delegate when iOS relaunches the app for this session.
@@ -292,7 +297,11 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
         }
     }
 
-    func cancel() {
+    /// Stops the download and deletes its partial files. With
+    /// `removingInstalledFiles`, also deletes the installed model, after any
+    /// install step already queued, so a download that was finishing can't
+    /// leave it behind.
+    func cancel(removingInstalledFiles: Bool = false) {
         session.getAllTasks { tasks in
             self.queue.async {
                 self.isCancelling = true
@@ -304,6 +313,9 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
                 // Cancel discards the download, so finished files don't stay
                 // on disk with no way to delete them.
                 try? FileManager.default.removeItem(at: self.staging)
+                if removingInstalledFiles {
+                    try? FileManager.default.removeItem(at: CleanupModelFiles.directory(for: self.release))
+                }
                 self.emit(.cancelled)
             }
         }
@@ -413,7 +425,7 @@ final class CleanupModelDownloader: NSObject, URLSessionDownloadDelegate, @unche
     }
 
     private func resumeDataURL(for file: CleanupModelRelease.File) -> URL {
-        CleanupModelFiles.root.appendingPathComponent("\(release.folderName).\(file.path).resume")
+        release.root.appendingPathComponent("\(release.folderName).\(file.path).resume")
     }
 
     private func emit(_ event: Event) {

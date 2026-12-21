@@ -3,12 +3,14 @@ import Hub
 import MLX
 import MLXLLM
 import MLXLMCommon
+import Qwen35Metal
 import Tokenizers
 import os
 import UIKit
 
-/// Runs the Muesli cleanup fine-tune with MLX. The model loads on first use and
-/// stays in memory until `unload()` or a memory warning.
+/// Runs the Muesli cleanup fine-tune on the macOS Metal engine, or on MLX when
+/// that engine can't load. The model loads on first use and stays in memory
+/// until `unload()` or a memory warning.
 actor QwenCleanupEngine {
     static let shared = QwenCleanupEngine()
 
@@ -20,6 +22,8 @@ actor QwenCleanupEngine {
         let loadSeconds: Double
         let inputTokens: Int
         let outputTokens: Int
+        /// "metal" or "mlx".
+        let runtime: String
     }
 
     private var container: ModelContainer?
@@ -33,6 +37,12 @@ actor QwenCleanupEngine {
     /// The model's state after reading the fixed instructions that start
     /// every prompt, so each cleanup only processes the dictated text.
     private var prefix: PrefixCache?
+    /// The Metal engine and the directory it was loaded from. Used instead of
+    /// MLX whenever it loads.
+    private var metal: (directory: URL, engine: QwenCleanupMetal)?
+    /// The directory the Metal engine failed to load from, so later cleanups
+    /// go straight to MLX.
+    private var metalFailed: URL?
 
     /// Longest generation, in tokens. Matches macOS.
     private let maxTokens = 1024
@@ -43,11 +53,14 @@ actor QwenCleanupEngine {
         container = nil
         loadedFrom = nil
         prefix = nil
+        metal = nil
+        metalFailed = nil
         MLX.Memory.clearCache()
     }
 
     /// Loads the model and reads the fixed instructions, if not done yet.
     func prepare(directory: URL) async throws {
+        if try await metalEngine(directory) != nil { return }
         let container = try await loadIfNeeded(directory)
         _ = try await prefixCache(container)
     }
@@ -58,6 +71,23 @@ actor QwenCleanupEngine {
 
     func clean(_ text: String, directory: URL) async throws -> Output {
         let start = Date()
+        if let metal = try await metalEngine(directory) {
+            let loadSeconds = Date().timeIntervalSince(start)
+            guard GPUForeground.isActive else { throw LeftForeground() }
+            let generated: QwenCleanupMetal.Generation
+            do {
+                generated = try metal.generate(text, maxTokens: maxTokens)
+            } catch Qwen35MetalError.commandBufferFailed where !GPUForeground.isActive {
+                // iOS refuses GPU work once Muesli leaves the foreground.
+                throw LeftForeground()
+            }
+            try Task.checkCancellation()
+            let verdict = TranscriptCleanupPrompt.check(generated.raw, input: text, generationCompleted: generated.completed)
+            return Output(raw: generated.raw, text: verdict.text, didFallback: verdict.didFallback,
+                          seconds: Date().timeIntervalSince(start), loadSeconds: loadSeconds,
+                          inputTokens: generated.inputTokens, outputTokens: generated.outputTokens,
+                          runtime: "metal")
+        }
         let container = try await loadIfNeeded(directory)
         let prefix = try await prefixCache(container)
         let loadSeconds = Date().timeIntervalSince(start)
@@ -96,7 +126,52 @@ actor QwenCleanupEngine {
         let verdict = TranscriptCleanupPrompt.check(raw, input: text, generationCompleted: completed)
         return Output(raw: raw, text: verdict.text, didFallback: verdict.didFallback,
                       seconds: Date().timeIntervalSince(start), loadSeconds: loadSeconds,
-                      inputTokens: inputTokens, outputTokens: outputTokens)
+                      inputTokens: inputTokens, outputTokens: outputTokens, runtime: "mlx")
+    }
+
+    /// The Metal engine, loaded and warmed on first use. Nil when it can't load
+    /// here, or `MUESLI_CLEANUP_RUNTIME=mlx` asks for MLX (same switch as
+    /// macOS); cleanup then uses MLX.
+    private func metalEngine(_ directory: URL) async throws -> QwenCleanupMetal? {
+        if let metal, metal.directory == directory { return metal.engine }
+        guard metalFailed != directory,
+              ProcessInfo.processInfo.environment["MUESLI_CLEANUP_RUNTIME"]?.lowercased() != "mlx"
+        else { return nil }
+        guard GPUForeground.isActive else { throw LeftForeground() }
+        let started = generation
+        let engine: QwenCleanupMetal
+        do {
+            let tokenizer = try await CleanupTokenizerLoader().load(from: directory)
+            try Task.checkCancellation()
+            guard generation == started else { throw CancellationError() }
+            // Prewarm and a cleanup can both get here; the engine loads
+            // without suspending, so only the first one builds it.
+            if let metal, metal.directory == directory { return metal.engine }
+            engine = try QwenCleanupMetal(directory: directory, tokenizer: tokenizer)
+            guard GPUForeground.isActive else { throw LeftForeground() }
+            try engine.warm()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as LeftForeground {
+            throw error
+        } catch Qwen35MetalError.commandBufferFailed where !GPUForeground.isActive {
+            throw LeftForeground()
+        } catch {
+            if generation == started { metalFailed = directory }
+            KeyboardDiagnosticsLog.record("cleanup.qwen", [
+                "outcome": "metal_unavailable",
+                "error": String(describing: type(of: error)),
+            ])
+            return nil
+        }
+        guard generation == started else { throw CancellationError() }
+        // Free the MLX copy if one was loaded earlier.
+        container = nil
+        loadedFrom = nil
+        prefix = nil
+        MLX.Memory.clearCache()
+        metal = (directory, engine)
+        return engine
     }
 
     private func prefixCache(_ container: ModelContainer) async throws -> PrefixCache {
@@ -240,6 +315,7 @@ enum TranscriptCleaner {
             "outcome": output.didFallback ? "rejected" : (output.text == text ? "unchanged" : "used"),
             "tokens_in": String(output.inputTokens),
             "tokens_out": String(output.outputTokens),
+            "runtime": output.runtime,
         ])
         return output.didFallback ? nil : output.text
     }

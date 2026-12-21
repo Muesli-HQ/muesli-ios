@@ -351,6 +351,43 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertEqual(controller.modelChipTitle, "Apple Speech", "the chip names the engine actually used")
     }
 
+    func testModelMenuOffersAppOnlyModelsWhileMuesliRunsDictation() throws {
+        func option(_ id: String, _ name: String) -> KeyboardTranscriptionModelOption {
+            .init(rawValue: id, displayName: name, shortName: name, capabilityLabel: "", isReady: true)
+        }
+        let redux = option("parakeet-redux", "Redux")
+        let nano = option("cohere-transcribe-2-nano", "Cohere 2 Nano")
+        let apple = option("apple-speech", "Apple Speech")
+        try store.saveKeyboardModelCatalog(.init(
+            selectedRawValue: nano.rawValue,
+            models: [redux, nano, apple],
+            canSelectModels: true
+        ))
+        controller.keyboardRunnableModelIDs = { ["parakeet-redux"] }
+
+        // Muesli's mic is kept on and idle: dictation would run in the app.
+        try store.saveKeyboardRuntimeStatus(.init(isActive: true, supportsBackgroundStart: true))
+        controller.prepareInitialPresentationState()
+        XCTAssertEqual(controller.readyTranscriptionModels, [redux, nano, apple], "the app runs any model it has")
+        XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano")
+
+        // While the app records, it can't take a new start, but it still runs
+        // this dictation with its model.
+        try store.saveKeyboardRuntimeStatus(recordingStatus(level: 0.4))
+        controller.prepareInitialPresentationState()
+        XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano", "the chip doesn't flip mid-recording")
+
+        // Once the app's session goes stale, the keyboard dictates itself.
+        try store.saveKeyboardRuntimeStatus(.init(
+            isActive: true,
+            supportsBackgroundStart: true,
+            updatedAt: Date().addingTimeInterval(-60)
+        ))
+        controller.prepareInitialPresentationState()
+        XCTAssertEqual(controller.readyTranscriptionModels, [redux, apple])
+        XCTAssertEqual(controller.modelChipTitle, "Apple Speech")
+    }
+
     func testModelSelectionIsDisabledDuringActiveDictation() throws {
         let parakeet = KeyboardTranscriptionModelOption(
             rawValue: "parakeet-tdt-ctc-110m",

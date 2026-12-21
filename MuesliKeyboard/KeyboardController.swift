@@ -49,6 +49,11 @@ final class KeyboardController {
     var setupVerificationChallenge: KeyboardSetupVerificationChallenge?
     private var lastInsertedCharacterCount = 0
     private var canUseRuntimeStart = false
+    /// Muesli reports a live session (its mic is kept on, or it is running
+    /// this keyboard's request), so dictation goes to the app and any model it
+    /// has ready runs there. Unlike `canUseRuntimeStart`, this stays true
+    /// while that session records and transcribes.
+    private var appRunsDictation = false
     /// Records and transcribes inside the keyboard (opt-in). Nil in tests that
     /// exercise only the Muesli handoff.
     var inKeyboardDictation: (any InKeyboardDictating)?
@@ -212,12 +217,20 @@ final class KeyboardController {
     var keyboardRunnableModelIDs: (() -> Set<String>)?
     static let appleSpeechRawValue = "apple-speech"
 
+    /// The models dictation can use right now, or nil for every ready model.
+    /// While Muesli runs dictation, its models are all available, even ones
+    /// too large for the keyboard, such as Cohere.
+    private var usableModelIDs: Set<String>? {
+        guard !appRunsDictation else { return nil }
+        return keyboardRunnableModelIDs?()
+    }
+
     /// The model menu offers only models this keyboard can actually use, so
     /// picking one never quietly falls back to another engine.
     var readyTranscriptionModels: [KeyboardTranscriptionModelOption] {
         let ready = modelCatalog?.readyModels ?? []
-        guard let runnable = keyboardRunnableModelIDs?() else { return ready }
-        return ready.filter { $0.rawValue == Self.appleSpeechRawValue || runnable.contains($0.rawValue) }
+        guard let usable = usableModelIDs else { return ready }
+        return ready.filter { $0.rawValue == Self.appleSpeechRawValue || usable.contains($0.rawValue) }
     }
 
     var canSelectTranscriptionModel: Bool {
@@ -230,9 +243,9 @@ final class KeyboardController {
     /// can't run here, in-keyboard dictation uses Apple Speech.
     var modelChipTitle: String {
         guard let selected = selectedTranscriptionModel else { return "Model" }
-        if let runnable = keyboardRunnableModelIDs?(),
+        if let usable = usableModelIDs,
            selected.rawValue != Self.appleSpeechRawValue,
-           !runnable.contains(selected.rawValue) {
+           !usable.contains(selected.rawValue) {
             return "Apple Speech"
         }
         return selected.shortName
@@ -976,9 +989,11 @@ final class KeyboardController {
             ])
         }
         inputLevel = hasFreshRecordingLevel ? (runtimeStatus?.inputLevel ?? 0) : 0
-        canUseRuntimeStart = runtimeStatus.map {
-            $0.canAcceptStartCommand && now.timeIntervalSince($0.updatedAt) < handoffRecoveryPolicy.runtimeFreshnessInterval
+        let isRuntimeFresh = runtimeStatus.map {
+            now.timeIntervalSince($0.updatedAt) < handoffRecoveryPolicy.runtimeFreshnessInterval
         } ?? false
+        canUseRuntimeStart = isRuntimeFresh && runtimeStatus?.canAcceptStartCommand == true
+        appRunsDictation = isRuntimeFresh && runtimeStatus?.isActive == true
 
         guard activeRequestID == nil, canUseRuntimeStart else { return }
         guard let runtimeRequestID = runtimeStatus?.activeRequestID,

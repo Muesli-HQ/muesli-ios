@@ -49,6 +49,14 @@ final class KeyboardController {
     var setupVerificationChallenge: KeyboardSetupVerificationChallenge?
     private var lastInsertedCharacterCount = 0
     private var canUseRuntimeStart = false
+    /// Muesli reports a live session (its mic is kept on, or it is running
+    /// this keyboard's request), so dictation goes to the app and any model it
+    /// has ready runs there. Unlike `canUseRuntimeStart`, this stays true
+    /// while that session records and transcribes.
+    private var appRunsDictation = false
+    /// When the status behind `appRunsDictation` was written. No view reads
+    /// it, so it is kept out of observation.
+    @ObservationIgnored private var runtimeStatusUpdatedAt: Date?
     /// Records and transcribes inside the keyboard (opt-in). Nil in tests that
     /// exercise only the Muesli handoff.
     var inKeyboardDictation: (any InKeyboardDictating)?
@@ -212,12 +220,28 @@ final class KeyboardController {
     var keyboardRunnableModelIDs: (() -> Set<String>)?
     static let appleSpeechRawValue = "apple-speech"
 
+    /// The models dictation can use right now, or nil for every ready model.
+    /// While Muesli runs dictation, its models are all available, even ones
+    /// too large for the keyboard, such as Cohere.
+    private var usableModelIDs: Set<String>? {
+        guard !appRunsDictation, !isAppDictationInProgress else { return nil }
+        return keyboardRunnableModelIDs?()
+    }
+
+    /// A dictation Muesli is handling is under way, so its model does the
+    /// work however long the app has been silent: it sends no status updates
+    /// during a long load or transcription (republishing it is what #60
+    /// removed), and a keyboard reopened meanwhile reads a stale one.
+    private var isAppDictationInProgress: Bool {
+        showsActiveWaveform && !isInKeyboardCaptureActive
+    }
+
     /// The model menu offers only models this keyboard can actually use, so
     /// picking one never quietly falls back to another engine.
     var readyTranscriptionModels: [KeyboardTranscriptionModelOption] {
         let ready = modelCatalog?.readyModels ?? []
-        guard let runnable = keyboardRunnableModelIDs?() else { return ready }
-        return ready.filter { $0.rawValue == Self.appleSpeechRawValue || runnable.contains($0.rawValue) }
+        guard let usable = usableModelIDs else { return ready }
+        return ready.filter { $0.rawValue == Self.appleSpeechRawValue || usable.contains($0.rawValue) }
     }
 
     var canSelectTranscriptionModel: Bool {
@@ -230,9 +254,9 @@ final class KeyboardController {
     /// can't run here, in-keyboard dictation uses Apple Speech.
     var modelChipTitle: String {
         guard let selected = selectedTranscriptionModel else { return "Model" }
-        if let runnable = keyboardRunnableModelIDs?(),
+        if let usable = usableModelIDs,
            selected.rawValue != Self.appleSpeechRawValue,
-           !runnable.contains(selected.rawValue) {
+           !usable.contains(selected.rawValue) {
             return "Apple Speech"
         }
         return selected.shortName
@@ -555,6 +579,7 @@ final class KeyboardController {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self else { return }
                 self.publishVisibilityHeartbeat()
+                self.expireStaleAppDictation()
             }
         }
         eventObservationTask?.cancel()
@@ -578,6 +603,19 @@ final class KeyboardController {
                 }
             }
         }
+    }
+
+    /// If iOS ends Muesli while the keyboard stays open, no further status
+    /// arrives to clear `appRunsDictation`, so the menu would keep offering
+    /// app-only models. The heartbeat calls this to drop them once the last
+    /// status is stale. It only compares the clock: no read, write or event,
+    /// and it changes state once, so the keyboard doesn't redraw every tick.
+    func expireStaleAppDictation(now: Date = .now) {
+        guard appRunsDictation,
+              let updatedAt = runtimeStatusUpdatedAt,
+              now.timeIntervalSince(updatedAt) >= handoffRecoveryPolicy.runtimeFreshnessInterval
+        else { return }
+        appRunsDictation = false
     }
 
     func publishVisibilityHeartbeat() {
@@ -976,9 +1014,12 @@ final class KeyboardController {
             ])
         }
         inputLevel = hasFreshRecordingLevel ? (runtimeStatus?.inputLevel ?? 0) : 0
-        canUseRuntimeStart = runtimeStatus.map {
-            $0.canAcceptStartCommand && now.timeIntervalSince($0.updatedAt) < handoffRecoveryPolicy.runtimeFreshnessInterval
+        let isRuntimeFresh = runtimeStatus.map {
+            now.timeIntervalSince($0.updatedAt) < handoffRecoveryPolicy.runtimeFreshnessInterval
         } ?? false
+        canUseRuntimeStart = isRuntimeFresh && runtimeStatus?.canAcceptStartCommand == true
+        appRunsDictation = isRuntimeFresh && runtimeStatus?.isActive == true
+        runtimeStatusUpdatedAt = runtimeStatus?.updatedAt
 
         guard activeRequestID == nil, canUseRuntimeStart else { return }
         guard let runtimeRequestID = runtimeStatus?.activeRequestID,

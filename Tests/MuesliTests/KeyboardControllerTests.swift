@@ -351,6 +351,113 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertEqual(controller.modelChipTitle, "Apple Speech", "the chip names the engine actually used")
     }
 
+    func testModelMenuOffersAppOnlyModelsWhileMuesliRunsDictation() throws {
+        func option(_ id: String, _ name: String) -> KeyboardTranscriptionModelOption {
+            .init(rawValue: id, displayName: name, shortName: name, capabilityLabel: "", isReady: true)
+        }
+        let redux = option("parakeet-redux", "Redux")
+        let nano = option("cohere-transcribe-2-nano", "Cohere 2 Nano")
+        let apple = option("apple-speech", "Apple Speech")
+        try store.saveKeyboardModelCatalog(.init(
+            selectedRawValue: nano.rawValue,
+            models: [redux, nano, apple],
+            canSelectModels: true
+        ))
+        controller.keyboardRunnableModelIDs = { ["parakeet-redux"] }
+
+        // Muesli's mic is kept on and idle: dictation would run in the app.
+        try store.saveKeyboardRuntimeStatus(.init(isActive: true, supportsBackgroundStart: true))
+        controller.prepareInitialPresentationState()
+        XCTAssertEqual(controller.readyTranscriptionModels, [redux, nano, apple], "the app runs any model it has")
+        XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano")
+
+        // While the app records, it can't take a new start, but it still runs
+        // this dictation with its model.
+        try store.saveKeyboardRuntimeStatus(.init(
+            isActive: true,
+            activeRequestID: requestID,
+            phase: .recording,
+            supportsBackgroundStart: false,
+            canAcceptStartCommand: false,
+            inputLevel: 0.4
+        ))
+        controller.prepareInitialPresentationState()
+        XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano", "the chip doesn't flip mid-recording")
+
+        // Once the app's session goes stale, the keyboard dictates itself.
+        try store.saveKeyboardRuntimeStatus(.init(
+            isActive: true,
+            supportsBackgroundStart: true,
+            updatedAt: Date().addingTimeInterval(-60)
+        ))
+        controller.prepareInitialPresentationState()
+        XCTAssertEqual(controller.readyTranscriptionModels, [redux, apple])
+        XCTAssertEqual(controller.modelChipTitle, "Apple Speech")
+    }
+
+    func testAppOnlyModelsExpireWhenMuesliGoesQuiet() throws {
+        func option(_ id: String, _ name: String) -> KeyboardTranscriptionModelOption {
+            .init(rawValue: id, displayName: name, shortName: name, capabilityLabel: "", isReady: true)
+        }
+        let redux = option("parakeet-redux", "Redux")
+        let nano = option("cohere-transcribe-2-nano", "Cohere 2 Nano")
+        let apple = option("apple-speech", "Apple Speech")
+        try store.saveKeyboardModelCatalog(.init(
+            selectedRawValue: nano.rawValue,
+            models: [redux, nano, apple],
+            canSelectModels: true
+        ))
+        controller.keyboardRunnableModelIDs = { ["parakeet-redux"] }
+        let lastStatus = Date()
+        try store.saveKeyboardRuntimeStatus(.init(isActive: true, supportsBackgroundStart: true, updatedAt: lastStatus))
+        controller.prepareInitialPresentationState()
+
+        controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(5))
+        XCTAssertEqual(controller.readyTranscriptionModels, [redux, nano, apple], "a recent status keeps app models")
+
+        // A long transcription sends no status updates; the chip keeps
+        // naming the app's model until it ends.
+        controller.dictationPhase = .transcribing
+        controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(40))
+        XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano", "the app's model is still working")
+
+        // iOS ended Muesli: no new status arrives, and the heartbeat expires it.
+        controller.dictationPhase = .idle
+        controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(41))
+        XCTAssertEqual(controller.readyTranscriptionModels, [redux, apple])
+        XCTAssertEqual(controller.modelChipTitle, "Apple Speech")
+    }
+
+    func testReopenedKeyboardNamesAppModelDuringLongTranscription() throws {
+        let redux = KeyboardTranscriptionModelOption(
+            rawValue: "parakeet-redux", displayName: "Redux", shortName: "Redux", capabilityLabel: "", isReady: true
+        )
+        let nano = KeyboardTranscriptionModelOption(
+            rawValue: "cohere-transcribe-2-nano", displayName: "Cohere 2 Nano", shortName: "Cohere 2 Nano",
+            capabilityLabel: "", isReady: true
+        )
+        try store.saveKeyboardModelCatalog(.init(
+            selectedRawValue: nano.rawValue,
+            models: [redux, nano],
+            canSelectModels: true
+        ))
+        controller.keyboardRunnableModelIDs = { ["parakeet-redux"] }
+        // Muesli has been transcribing for 20 s without a status update.
+        try store.saveKeyboardRuntimeStatus(.init(
+            isActive: true,
+            activeRequestID: requestID,
+            phase: .transcribing,
+            updatedAt: Date().addingTimeInterval(-20)
+        ))
+        try store.saveKeyboardHandoffState(handoff(.transcribingStarted))
+
+        controller.prepareInitialPresentationState()
+        defer { controller.stopObservingSharedState() }
+
+        XCTAssertEqual(controller.dictationPhase, .transcribing)
+        XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano", "the app's model is doing the work")
+    }
+
     func testModelSelectionIsDisabledDuringActiveDictation() throws {
         let parakeet = KeyboardTranscriptionModelOption(
             rawValue: "parakeet-tdt-ctc-110m",

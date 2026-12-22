@@ -211,7 +211,9 @@ and otherwise with Apple Speech (`SFSpeechRecognizer`,
   menu then lists only models it can run itself, plus Apple Speech. If the
   app's selection can't run in the keyboard, the chip reads "Apple Speech".
   Without Full Access the keyboard hands off to Muesli, and every model is
-  offered.
+  offered. So it is while Muesli runs dictation ("Keep keyboard mic on", or a
+  request it is handling): the menu offers app-only models such as Cohere,
+  and the chip names the app's model.
 - **Choosing the model.** The keyboard loads the model selected in the
   keyboard model catalog. A pick in the keyboard's model menu switches at once
   and loads the new model. The app adopts it the next time it runs, waiting

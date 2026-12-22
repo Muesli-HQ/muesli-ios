@@ -602,8 +602,14 @@ final class KeyboardController {
     /// app-only models. The heartbeat calls this to drop them once the last
     /// status is stale. It only compares the clock: no read, write or event,
     /// and it changes state once, so the keyboard doesn't redraw every tick.
+    ///
+    /// It waits out a dictation in progress: Muesli doesn't refresh its status
+    /// during a long load or transcription (republishing it is what #60
+    /// removed), and the chip should keep naming the model doing the work.
+    /// The next tick after the dictation ends rechecks it.
     func expireStaleAppDictation(now: Date = .now) {
         guard appRunsDictation,
+              !showsActiveWaveform,
               let updatedAt = runtimeStatusUpdatedAt,
               now.timeIntervalSince(updatedAt) >= handoffRecoveryPolicy.runtimeFreshnessInterval
         else { return }

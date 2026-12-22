@@ -415,8 +415,15 @@ final class KeyboardControllerTests: XCTestCase {
         controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(5))
         XCTAssertEqual(controller.readyTranscriptionModels, [redux, nano, apple], "a recent status keeps app models")
 
+        // A long transcription sends no status updates; the chip keeps
+        // naming the app's model until it ends.
+        controller.dictationPhase = .transcribing
+        controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(40))
+        XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano", "no expiry mid-dictation")
+
         // iOS ended Muesli: no new status arrives, and the heartbeat expires it.
-        controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(16))
+        controller.dictationPhase = .idle
+        controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(41))
         XCTAssertEqual(controller.readyTranscriptionModels, [redux, apple])
         XCTAssertEqual(controller.modelChipTitle, "Apple Speech")
     }

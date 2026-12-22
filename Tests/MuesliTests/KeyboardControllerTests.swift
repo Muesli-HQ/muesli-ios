@@ -419,13 +419,43 @@ final class KeyboardControllerTests: XCTestCase {
         // naming the app's model until it ends.
         controller.dictationPhase = .transcribing
         controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(40))
-        XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano", "no expiry mid-dictation")
+        XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano", "the app's model is still working")
 
         // iOS ended Muesli: no new status arrives, and the heartbeat expires it.
         controller.dictationPhase = .idle
         controller.expireStaleAppDictation(now: lastStatus.addingTimeInterval(41))
         XCTAssertEqual(controller.readyTranscriptionModels, [redux, apple])
         XCTAssertEqual(controller.modelChipTitle, "Apple Speech")
+    }
+
+    func testReopenedKeyboardNamesAppModelDuringLongTranscription() throws {
+        let redux = KeyboardTranscriptionModelOption(
+            rawValue: "parakeet-redux", displayName: "Redux", shortName: "Redux", capabilityLabel: "", isReady: true
+        )
+        let nano = KeyboardTranscriptionModelOption(
+            rawValue: "cohere-transcribe-2-nano", displayName: "Cohere 2 Nano", shortName: "Cohere 2 Nano",
+            capabilityLabel: "", isReady: true
+        )
+        try store.saveKeyboardModelCatalog(.init(
+            selectedRawValue: nano.rawValue,
+            models: [redux, nano],
+            canSelectModels: true
+        ))
+        controller.keyboardRunnableModelIDs = { ["parakeet-redux"] }
+        // Muesli has been transcribing for 20 s without a status update.
+        try store.saveKeyboardRuntimeStatus(.init(
+            isActive: true,
+            activeRequestID: requestID,
+            phase: .transcribing,
+            updatedAt: Date().addingTimeInterval(-20)
+        ))
+        try store.saveKeyboardHandoffState(handoff(.transcribingStarted))
+
+        controller.prepareInitialPresentationState()
+        defer { controller.stopObservingSharedState() }
+
+        XCTAssertEqual(controller.dictationPhase, .transcribing)
+        XCTAssertEqual(controller.modelChipTitle, "Cohere 2 Nano", "the app's model is doing the work")
     }
 
     func testModelSelectionIsDisabledDuringActiveDictation() throws {

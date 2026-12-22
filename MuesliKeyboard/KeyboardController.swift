@@ -224,8 +224,16 @@ final class KeyboardController {
     /// While Muesli runs dictation, its models are all available, even ones
     /// too large for the keyboard, such as Cohere.
     private var usableModelIDs: Set<String>? {
-        guard !appRunsDictation else { return nil }
+        guard !appRunsDictation, !isAppDictationInProgress else { return nil }
         return keyboardRunnableModelIDs?()
+    }
+
+    /// A dictation Muesli is handling is under way, so its model does the
+    /// work however long the app has been silent: it sends no status updates
+    /// during a long load or transcription (republishing it is what #60
+    /// removed), and a keyboard reopened meanwhile reads a stale one.
+    private var isAppDictationInProgress: Bool {
+        showsActiveWaveform && !isInKeyboardCaptureActive
     }
 
     /// The model menu offers only models this keyboard can actually use, so
@@ -602,14 +610,8 @@ final class KeyboardController {
     /// app-only models. The heartbeat calls this to drop them once the last
     /// status is stale. It only compares the clock: no read, write or event,
     /// and it changes state once, so the keyboard doesn't redraw every tick.
-    ///
-    /// It waits out a dictation in progress: Muesli doesn't refresh its status
-    /// during a long load or transcription (republishing it is what #60
-    /// removed), and the chip should keep naming the model doing the work.
-    /// The next tick after the dictation ends rechecks it.
     func expireStaleAppDictation(now: Date = .now) {
         guard appRunsDictation,
-              !showsActiveWaveform,
               let updatedAt = runtimeStatusUpdatedAt,
               now.timeIntervalSince(updatedAt) >= handoffRecoveryPolicy.runtimeFreshnessInterval
         else { return }

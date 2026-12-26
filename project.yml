@@ -218,6 +218,9 @@ targets:
     type: app-extension
     platform: iOS
     sources:
+      - path: KeyboardResources/Chime
+        type: folder
+        buildPhase: resources
       - path: MuesliKeyboard
       - path: Shared
       - path: ParakeetShared
@@ -237,6 +240,9 @@ targets:
     type: app-extension
     platform: iOS
     sources:
+      - path: KeyboardResources/Chime
+        type: folder
+        buildPhase: resources
       - path: MuesliKeyboard
       - path: Shared
       - path: ParakeetShared
@@ -268,6 +274,9 @@ targets:
       # Compiled in so the keyboard extension is unit-testable at all. Without
       # this, nothing in MuesliKeyboard/ has any coverage and every keyboard
       # regression can only be caught on a device.
+      - path: KeyboardResources/Chime
+        type: folder
+        buildPhase: resources
       - path: MuesliKeyboard
         excludes:
           # UIInputViewController host: needs a real keyboard extension context.
@@ -298,6 +307,9 @@ targets:
       - path: Tests/MuesliTests/CohereTranscribeTests.swift
       - path: Tests/MuesliTests/VoiceNoteTranscriptionStopTests.swift
       - path: Shared
+      - path: KeyboardResources/Chime
+        type: folder
+        buildPhase: resources
       - path: MuesliKeyboard
         excludes:
           - "KeyboardViewController.swift"

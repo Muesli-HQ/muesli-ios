@@ -43,6 +43,12 @@ struct SettingsView: View {
         InKeyboardDictationPreferences.liveTranscriptKey,
         store: InKeyboardDictationPreferences.sharedDefaults
     ) private var inKeyboardLiveTranscript = InKeyboardDictationPreferences.liveTranscriptByDefault
+    @AppStorage(KeyboardTypingPreferences.hapticsKey, store: InKeyboardDictationPreferences.sharedDefaults)
+    private var keyboardHaptics = KeyboardHapticMode.essential
+    @AppStorage(KeyboardTypingPreferences.suggestionsKey, store: InKeyboardDictationPreferences.sharedDefaults)
+    private var keyboardSuggestions = true
+    @AppStorage(KeyboardTypingPreferences.autocorrectKey, store: InKeyboardDictationPreferences.sharedDefaults)
+    private var keyboardAutocorrect = true
     @AppStorage(TranscriptCleanupPreferences.voiceNotesKey) private var cleanUpVoiceNotes = false
     private var cleanupModel: CleanupModelStore { .shared }
 
@@ -255,6 +261,14 @@ struct SettingsView: View {
         AppearanceSettingsContent()
     }
 
+    private var keyboardHapticsDescription: String {
+        switch keyboardHaptics {
+        case .off: "No vibration from the keyboard. Key sounds are unchanged."
+        case .essential: "Feel suggestion taps, entering cursor mode, and starting or stopping dictation. Regular typing and emoji stay quiet."
+        case .everyKey: "Adds a light tap for each key and emoji. Holding Delete won’t repeat the vibration."
+        }
+    }
+
     private var keyboardSettings: some View {
         VStack(alignment: .leading, spacing: MuesliTheme.spacing16) {
             if keyboardStatusText != "Enabled" {
@@ -275,6 +289,40 @@ struct SettingsView: View {
                     }
                     .padding(MuesliTheme.spacing16)
                 }
+            }
+
+            MuesliSurface {
+                VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
+                    SettingsToggleRow(
+                        icon: "text.word.spacing",
+                        title: "Suggest words",
+                        detail: "Suggests words as you type, using your dictionary and recent voice notes. Works on this device only.",
+                        isOn: $keyboardSuggestions
+                    )
+                    Divider().overlay(MuesliTheme.surfaceBorder)
+                    SettingsToggleRow(
+                        icon: "text.badge.checkmark",
+                        title: "Auto-correct",
+                        detail: "Fixes typos when you press space. Press delete to undo. English only.",
+                        isOn: $keyboardAutocorrect
+                    )
+                    .disabled(!keyboardSuggestions)
+                    Divider().overlay(MuesliTheme.surfaceBorder)
+                    Label("Keyboard haptics", systemImage: "waveform")
+                        .font(MuesliTheme.headline())
+                        .foregroundStyle(MuesliTheme.textPrimary)
+                    Picker("Keyboard haptics", selection: $keyboardHaptics) {
+                        Text("Off").tag(KeyboardHapticMode.off)
+                        Text("Essential").tag(KeyboardHapticMode.essential)
+                        Text("Every Key").tag(KeyboardHapticMode.everyKey)
+                    }
+                    .pickerStyle(.segmented)
+                    Text(keyboardHapticsDescription)
+                        .font(MuesliTheme.caption())
+                        .foregroundStyle(MuesliTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(MuesliTheme.spacing16)
             }
 
             MuesliSurface {

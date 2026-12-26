@@ -16,10 +16,15 @@ final class KeyboardViewController: UIInputViewController {
     private var surfaceHeightConstraint: NSLayoutConstraint?
     private var isKeyboardPresented = false
     private var hasActivatedKeyboardRuntime = false
+    private var vocabularyTask: Task<Void, Never>?
     private var appearanceGuard = MuesliKeyboardAppearanceGuard()
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        controller.onResultsChanged = { [weak self] in
+            guard let self, self.isKeyboardPresented else { return }
+            self.reloadVocabulary()
+        }
 
         // Keep UIKit's system-created input view, but declare the keyboard's
         // settled height before its first presentation. The host temporarily
@@ -152,10 +157,8 @@ final class KeyboardViewController: UIInputViewController {
         // Leave database reconciliation to the single observer startup after presentation.
         let access = hasFullAccess
         controller.haptics.configure(access ? KeyboardTypingPreferences.haptics() : .off)
-        if !access {
-            if inKeyboardDictation != nil { configureInlineDictation() }
-            typing.engine.personal = KeyboardPersonalWords()
-        }
+        if !access, inKeyboardDictation != nil { configureInlineDictation() }
+        typing.engine.personal = KeyboardPersonalWords()
         controller.prepareLaunchRequestIfNeeded()
         typing.begin()
     }
@@ -188,6 +191,8 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
 
         isKeyboardPresented = false
+        vocabularyTask?.cancel()
+        typing.engine.personal = KeyboardPersonalWords()
         typing.clearPredictions()
         Task { [chime] in await chime.unload() }
         controller.isLaunchSettled = false
@@ -229,10 +234,19 @@ private extension KeyboardViewController {
                 }
                 self.typing.engine.lexicon = words
                 self.typing.engine.replacements = replacements
+                self.typing.documentChanged()
             }
         }
+        reloadVocabulary()
+    }
+
+    private func reloadVocabulary() {
+        vocabularyTask?.cancel()
+        typing.engine.personal = KeyboardPersonalWords()
+        typing.documentChanged()
         guard hasFullAccess else { return }
-        Task { [weak self] in
+        let generation = appearanceGuard.generation
+        vocabularyTask = Task { [weak self] in
             let personal = await Task.detached(priority: .utility) {
                 let store = SharedStore()
                 return KeyboardPersonalWords(
@@ -240,7 +254,7 @@ private extension KeyboardViewController {
                     customWords: (try? store.customWords())?.filter(\.isEnabled).map { $0.replacement ?? $0.word } ?? []
                 )
             }.value
-            guard let self, self.appearanceGuard.generation == generation, self.hasFullAccess else { return }
+            guard !Task.isCancelled, let self, self.appearanceGuard.generation == generation, self.hasFullAccess else { return }
             self.typing.engine.personal = personal
             self.typing.documentChanged()
         }
@@ -301,6 +315,7 @@ private final class KeyboardProxyTarget: KeyboardTextTarget {
         self.viewController = viewController
     }
 
+    var documentID: UUID? { proxy?.documentIdentifier }
     var textBeforeCursor: String { proxy?.documentContextBeforeInput ?? "" }
     var textAfterCursor: String { proxy?.documentContextAfterInput ?? "" }
     var hasSelection: Bool { proxy?.selectedText?.isEmpty == false }

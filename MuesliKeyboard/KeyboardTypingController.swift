@@ -5,6 +5,7 @@ import UIKit
 /// The text field being typed into.
 @MainActor
 protocol KeyboardTextTarget: AnyObject {
+    var documentID: UUID? { get }
     var textBeforeCursor: String { get }
     var textAfterCursor: String { get }
     var hasSelection: Bool { get }
@@ -61,6 +62,21 @@ final class KeyboardTypingController {
     @ObservationIgnored private var addedSpaceAfter: String?
     @ObservationIgnored private var lastSpace: Date?
     @ObservationIgnored private var lastShiftTap: Date?
+    // Scope space shortcuts and undo to the document and caret where we made the edit.
+    private struct EditLocation: Equatable {
+        let document: UUID?
+        let before: String
+        let after: String
+
+        @MainActor init(_ target: any KeyboardTextTarget) {
+            document = target.documentID
+            before = target.textBeforeCursor
+            after = target.textAfterCursor
+        }
+    }
+
+    @ObservationIgnored private var editLocation: EditLocation?
+    @ObservationIgnored private var capitalizationMode: UITextAutocapitalizationType?
     /// The text shift was last set for, so a manual shift survives until something is typed.
     @ObservationIgnored private var capitalizedFor: String?
 
@@ -89,13 +105,23 @@ final class KeyboardTypingController {
         undoable = nil
         addedSpaceAfter = nil
         lastSpace = nil
+        editLocation = nil
         capitalizedFor = nil
         documentChanged()
+    }
+
+    private func validateLocation(_ target: any KeyboardTextTarget) {
+        guard let editLocation, target.hasSelection || editLocation != EditLocation(target) else { return }
+        self.editLocation = nil
+        undoable = nil
+        addedSpaceAfter = nil
+        lastSpace = nil
     }
 
     /// Call after any change to the text or the cursor, by this keyboard or the app.
     func documentChanged() {
         guard let target else { return }
+        validateLocation(target)
         update(\.field, Self.field(for: target.fieldType))
         update(\.returnKey, target.returnKey)
         let before = target.textBeforeCursor
@@ -108,10 +134,13 @@ final class KeyboardTypingController {
     func type(_ character: String, tap: KeyboardTouch.Tap? = nil) {
         touch.append(tap)
         guard let target else { return }
+        validateLocation(target)
+        editLocation = nil
         undoable = nil
         lastSpace = nil
         if let first = character.first, !KeyboardSuggestionEngine.Context.isWordCharacter(first), !first.isNumber {
-            applyCorrection()
+            // A dot or @ may be the start of a domain or address.
+            if ",!?:;)".contains(first) { applyCorrection() }
             if ".,!?:;)".contains(first), let added = addedSpaceAfter, target.textBeforeCursor.hasSuffix(added) {
                 target.deleteBackward()
             }
@@ -126,6 +155,7 @@ final class KeyboardTypingController {
 
     func space() {
         guard let target else { return }
+        validateLocation(target)
         undoable = nil
         let before = target.textBeforeCursor
         if let lastSpace, now().timeIntervalSince(lastSpace) < Self.doubleSpaceInterval,
@@ -140,6 +170,7 @@ final class KeyboardTypingController {
             target.insert(" ")
             lastSpace = now()
         }
+        editLocation = lastSpace == nil ? nil : EditLocation(target)
         addedSpaceAfter = nil
         page = .letters
         documentChanged()
@@ -157,6 +188,8 @@ final class KeyboardTypingController {
 
     func delete() {
         guard let target else { return }
+        validateLocation(target)
+        editLocation = nil
         lastSpace = nil
         addedSpaceAfter = nil
         if let undoable, !target.hasSelection, target.textBeforeCursor.hasSuffix(undoable.result) {
@@ -183,6 +216,7 @@ final class KeyboardTypingController {
         let isDoubleTap = lastShiftTap.map { now().timeIntervalSince($0) < Self.doubleTapInterval } ?? false
         lastShiftTap = isDoubleTap ? nil : now()
         shift = isDoubleTap ? .locked : shift == .off ? .on : .off
+        if let target { updateSuggestions(before: target.textBeforeCursor) }
     }
 
     func show(_ page: KeyboardPage) {
@@ -193,6 +227,7 @@ final class KeyboardTypingController {
         guard offset != 0 else { return }
         undoable = nil
         addedSpaceAfter = nil
+        lastSpace = nil
         target?.moveCursor(by: offset)
     }
 
@@ -201,13 +236,17 @@ final class KeyboardTypingController {
         let typed = KeyboardSuggestionEngine.Context.trailingWord(of: target.textBeforeCursor)
         undoable = nil
         if suggestion.text.count == typed.count { touch.learn(suggestion.text) }
+        let next = target.textAfterCursor.first
+        let separator = next?.isWhitespace == true || next?.isPunctuation == true ? "" : " "
         if suggestion.kind == .literal {
             engine.declined.insert(typed.lowercased())
-            target.insert(" ")
+            if !separator.isEmpty { target.insert(separator) }
         } else {
-            replaceLast(typed.count, with: suggestion.text + " ")
+            replaceLast(typed.count, with: suggestion.text + separator)
         }
-        addedSpaceAfter = suggestion.text + " "
+        lastSpace = nil
+        addedSpaceAfter = separator.isEmpty ? nil : suggestion.text + separator
+        editLocation = separator.isEmpty ? nil : EditLocation(target)
         if shift == .on { shift = .off }
         documentChanged()
     }
@@ -231,7 +270,9 @@ final class KeyboardTypingController {
     // MARK: - State
 
     private func updateShift(before: String) {
-        guard shift != .locked, let target, before != capitalizedFor else { return }
+        guard shift != .locked, let target,
+              before != capitalizedFor || capitalizationMode != target.capitalization else { return }
+        capitalizationMode = target.capitalization
         capitalizedFor = before
         update(\.shift, Self.startsWithCapital(after: before, target.capitalization) ? .on : .off)
     }
@@ -250,6 +291,22 @@ final class KeyboardTypingController {
         }
     }
 
+    private static func insideIdentifier(before: String, after: String) -> Bool {
+        if let next = after.first,
+           KeyboardSuggestionEngine.Context.isWordCharacter(next) || next.isNumber || "@_".contains(next) {
+            return true
+        }
+        if after.first == ".", after.dropFirst().first?.isLetter == true { return true }
+        let token = before.suffix(200).reversed().prefix { !$0.isWhitespace }
+        return token.contains { $0.isNumber || "@#_/.".contains($0) }
+    }
+
+    static func predictionPrefix(before: String, partial: String) -> String {
+        let prior = before.dropLast(partial.count).suffix(160)
+        let start = prior.lastIndex(where: \.isNewline).map { prior.index(after: $0) } ?? prior.startIndex
+        return String(prior[start...]).trimmingCharacters(in: .whitespaces)
+    }
+
     private func updateSuggestions(before: String) {
         correction = nil
         guard let target else { return }
@@ -257,7 +314,7 @@ final class KeyboardTypingController {
         // In the middle of a word there is nothing to finish or correct, and
         // addresses, codes and names of accounts aren't words.
         guard let model = engine.model, suggestionsEnabled(), target.autocorrection != .no, field == .text || field == .twitter,
-              !target.hasSelection, target.textAfterCursor.first?.isLetter != true else {
+              !target.hasSelection, !Self.insideIdentifier(before: before, after: target.textAfterCursor) else {
             clearPredictions()
             touch.enabled = false
             touch.sync("")
@@ -270,8 +327,7 @@ final class KeyboardTypingController {
         touch.enabled = correct && target.fieldType == .default && shift != .locked
         touch.sync(context.partial)
         engine.taps = touch.trace
-        let left = predictWords == nil ? "" : String(before.dropLast(context.partial.count).suffix(160))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let left = predictWords == nil ? "" : Self.predictionPrefix(before: before, partial: context.partial)
         if history != context.history || left != predictionContext {
             predictionContext = left
             engine.chimeScores = [:]

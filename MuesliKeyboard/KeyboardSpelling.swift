@@ -4,11 +4,19 @@ import UIKit
 @MainActor
 enum KeyboardSpelling {
     private static let checker = UITextChecker()
-    private static let languages: [String] = {
-        let english = UITextChecker.availableLanguages.filter { $0.hasPrefix("en") }
-        let preferred = Locale.preferredLanguages.map { $0.replacingOccurrences(of: "-", with: "_") }
-        return Array(Set(english.filter { preferred.contains($0) } + ["en_US"]))
-    }()
+    private static let languages = orderedLanguages(available: UITextChecker.availableLanguages,
+                                                    preferred: Locale.preferredLanguages)
+
+    static func orderedLanguages(available: [String], preferred: [String]) -> [String] {
+        var result = [String]()
+        for language in preferred + ["en_US"] {
+            let key = language.replacingOccurrences(of: "-", with: "_")
+            if key.hasPrefix("en"), (available.contains(key) || key == "en_US"), !result.contains(key) {
+                result.append(key)
+            }
+        }
+        return result
+    }
 
     static func completions(for prefix: String) -> [String] {
         checker.completions(forPartialWordRange: NSRange(location: 0, length: prefix.utf16.count),

@@ -58,7 +58,10 @@ struct KeyboardRootView: View {
             if controller.showsActiveWaveform {
                 activeRecorder
             } else if controller.hasPendingSetupVerification {
-                verifySetupButton
+                HStack(spacing: 4) {
+                    verifySetupButton
+                    dismissButton
+                }
             } else {
                 readyRecorder
             }
@@ -117,8 +120,17 @@ struct KeyboardRootView: View {
         }
     }
 
-    @ViewBuilder private var recorderAction: some View {
-        if controller.primaryButtonRole != .transcribing { primaryActionButton }
+    private var dismissButton: some View {
+        KeyboardIconKey(systemImage: "keyboard.chevron.compact.down", accessibilityLabel: "Dismiss keyboard") {
+            controller.dismissKeyboard()
+        }
+    }
+
+    private var recorderAction: some View {
+        HStack(spacing: 4) {
+            if controller.primaryButtonRole != .transcribing { primaryActionButton }
+            dismissButton
+        }
     }
 
     private var activeRecorder: some View {
@@ -314,27 +326,16 @@ struct KeyboardRootView: View {
     }
 
     private var primaryActionLabel: some View {
-        let compact = !controller.showsActiveWaveform
-        return HStack(spacing: 6) {
-            Image(systemName: controller.primaryButtonIcon)
-                .font(.system(size: 15, weight: .bold))
-            if !compact {
-                Text(primaryActionTitle)
-                    .font(.system(size: 16, weight: .bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-        }
-        .foregroundStyle(primaryForeground)
-        .padding(.horizontal, compact ? 0 : 14)
-        .frame(minWidth: compact ? 36 : 96)
-        .frame(height: 36)
-        .background(primaryBackground, in: Capsule())
-        .overlay(Capsule().strokeBorder(primaryBorder, lineWidth: 1))
-        .opacity(controller.isPrimaryButtonDisabled ? 0.55 : 1)
-        .frame(minWidth: 44, minHeight: typing.metrics.barHeight)
-        .contentShape(Rectangle())
-        .accessibilityLabel(primaryActionTitle)
+        Image(systemName: controller.primaryButtonIcon)
+            .font(.system(size: 15, weight: .bold))
+            .foregroundStyle(primaryForeground)
+            .frame(width: 36, height: 36)
+            .background(primaryBackground, in: Capsule())
+            .overlay(Capsule().strokeBorder(primaryBorder, lineWidth: 1))
+            .opacity(controller.isPrimaryButtonDisabled ? 0.55 : 1)
+            .frame(minWidth: 44, minHeight: typing.metrics.barHeight)
+            .contentShape(Rectangle())
+            .accessibilityLabel(primaryActionTitle)
     }
 
     private var activeStatusText: String {

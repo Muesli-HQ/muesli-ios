@@ -337,6 +337,7 @@ final class KeyboardController {
 
     /// Fires after the keyboard switches models, so its in-keyboard engine
     /// can load the new one.
+    var onResultsChanged: (@MainActor () -> Void)?
     var onTranscriptionModelChanged: (@MainActor () -> Void)?
 
     /// Switches at once: the keyboard dictates without the app, so it can't
@@ -568,7 +569,10 @@ final class KeyboardController {
                     self.refreshModelCatalog()
                 case .liveTranscriptChanged:
                     self.refreshLiveTranscript()
-                case .handoffStatusChanged, .resultChanged, .ownershipChanged:
+                case .resultChanged:
+                    self.onResultsChanged?()
+                    self.refreshLatestDictation()
+                case .handoffStatusChanged, .ownershipChanged:
                     self.refreshLatestDictation()
                 case .commandChanged, .modelSelectionRequested:
                     break

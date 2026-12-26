@@ -5,6 +5,7 @@ import XCTest
 @MainActor
 final class KeyboardTypingTests: XCTestCase {
     private final class Field: KeyboardTextTarget {
+        var documentID: UUID? = UUID()
         var before = ""
         var after = ""
         var hasSelection = false
@@ -137,6 +138,77 @@ final class KeyboardTypingTests: XCTestCase {
         XCTAssertEqual(field.before, "See teh ")
         press("teh ")
         XCTAssertEqual(field.before, "See teh teh ", "A correction the user undid must not come back")
+    }
+
+    func testUndoStaysAtOriginalInsertionPoint() {
+        press("see the and teh ")
+        XCTAssertEqual(field.before, "See the and the ")
+        field.before = "See the "
+        field.after = "and the "
+        typing.documentChanged()
+        typing.delete()
+        XCTAssertEqual(field.before, "See the")
+    }
+
+    func testUndoDoesNotCrossDocumentsWithIdenticalText() {
+        press("see teh ")
+        field.documentID = UUID()
+        typing.delete()
+        XCTAssertEqual(field.before, "See the")
+    }
+
+    func testProtectsIdentifiersAndContractions() {
+        field.capitalization = .none
+        typing.begin()
+        let text = "dont.com @dont #dont 123dont dont@example.com "
+        press(text)
+        XCTAssertEqual(field.before, text)
+        for suffix in ["'t", "’t", "42", ".com"] {
+            field.before = "don"
+            field.after = suffix
+            typing.documentChanged()
+            XCTAssertTrue(typing.suggestions.isEmpty)
+        }
+    }
+
+    func testCompletionRespectsExistingSeparator() throws {
+        for suffix in [", hi", " again"] {
+            field.before = "see you tomo"
+            field.after = suffix
+            typing.documentChanged()
+            typing.accept(try XCTUnwrap(typing.suggestions.first { $0.text == "tomorrow" }))
+            XCTAssertEqual(field.before, "see you tomorrow")
+        }
+    }
+
+    func testShiftRerendersSuggestionsAndTracksFieldTraits() {
+        field.capitalization = .none
+        typing.documentChanged()
+        XCTAssertEqual(typing.shift, .off)
+        press("thank ")
+        XCTAssertTrue(typing.suggestions.contains { $0.text == "you" })
+        typing.tapShift()
+        XCTAssertTrue(typing.suggestions.contains { $0.text == "You" })
+        typing.tapShift()
+        XCTAssertTrue(typing.suggestions.contains { $0.text == "YOU" })
+    }
+
+    func testPredictionPrefixStartsFreshAfterReturn() {
+        XCTAssertEqual(KeyboardTypingController.predictionPrefix(before: "thank you\n", partial: ""), "")
+        XCTAssertEqual(KeyboardTypingController.predictionPrefix(before: "thank you\nsee you to", partial: "to"), "see you")
+    }
+
+    func testDictionaryPreferenceOrderAndFallback() {
+        XCTAssertEqual(KeyboardSpelling.orderedLanguages(
+            available: ["en_US", "fr_FR", "en_GB"], preferred: ["fr-FR", "en-GB", "en-GB"]
+        ), ["en_GB", "en_US"])
+    }
+
+    func testCurlyQuoteMatchesStraightQuoteTouchOdds() throws {
+        let engine = try engine()
+        let odds = engine.output(before: "don'", autocorrects: true).odds
+        XCTAssertNotNil(odds["t"])
+        XCTAssertEqual(engine.output(before: "don’", autocorrects: true).odds, odds)
     }
 
     func testPunctuationCorrectsToo() {

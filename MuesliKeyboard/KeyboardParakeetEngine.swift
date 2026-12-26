@@ -216,6 +216,7 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
     /// Frees the model, for example on a memory warning. The next appearance
     /// loads it again.
     func unload() {
+        let cancelledPreparation = isPreparing
         if case .loading(let task, let manifest) = state {
             task.cancel()
             // A deliberate unload is not a crash: clear the loading marker so
@@ -227,6 +228,7 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
         }
         state = .idle
         loadAttempt = nil
+        if cancelledPreparation { onPreparationFinished?() }
     }
 
     // MARK: - Memory

@@ -186,8 +186,9 @@ struct KeyboardSuggestionEngine {
         return Self.ranked(scores)
     }
 
-    private func completions(of key: String, _ probability: Probability, mass: inout [Double]) -> [String] {
+    private func completions(of prefix: String, _ probability: Probability, mass: inout [Double]) -> [String] {
         guard let model else { return [] }
+        let key = prefix.replacingOccurrences(of: "\u{2019}", with: "'")
         let length = key.utf8.count
         var scores = [String: Double]()
         var leaders = [(Int, Double)]()

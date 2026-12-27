@@ -244,6 +244,8 @@ final class KeyboardTypingController {
         } else {
             replaceLast(typed.count, with: suggestion.text + separator)
         }
+        // Reuse one ordinary space without skipping punctuation, tabs or a line break.
+        if next == " " { target.moveCursor(by: 1) }
         lastSpace = nil
         addedSpaceAfter = separator.isEmpty ? nil : suggestion.text + separator
         editLocation = separator.isEmpty ? nil : EditLocation(target)

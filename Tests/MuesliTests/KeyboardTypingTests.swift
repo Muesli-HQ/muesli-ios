@@ -17,7 +17,17 @@ final class KeyboardTypingTests: XCTestCase {
         var textAfterCursor: String { after }
         func insert(_ text: String) { before += text }
         func deleteBackward() { _ = before.popLast() }
-        func moveCursor(by offset: Int) {}
+        func moveCursor(by offset: Int) {
+            if offset > 0 {
+                let moved = after.prefix(offset)
+                before += moved
+                after.removeFirst(moved.count)
+            } else {
+                let moved = before.suffix(-offset)
+                after = moved + after
+                before.removeLast(moved.count)
+            }
+        }
     }
 
     private var field: Field!
@@ -172,13 +182,34 @@ final class KeyboardTypingTests: XCTestCase {
     }
 
     func testCompletionRespectsExistingSeparator() throws {
-        for suffix in [", hi", " again"] {
+        for suffix in [", hi", "\nagain", "\tagain"] {
             field.before = "see you tomo"
             field.after = suffix
             typing.documentChanged()
             typing.accept(try XCTUnwrap(typing.suggestions.first { $0.text == "tomorrow" }))
             XCTAssertEqual(field.before, "see you tomorrow")
+            XCTAssertEqual(field.after, suffix)
         }
+    }
+
+    func testCompletionMovesPastOneExistingSpace() throws {
+        field.before = "see you tomo"
+        field.after = " again"
+        typing.documentChanged()
+        typing.accept(try XCTUnwrap(typing.suggestions.first { $0.text == "tomorrow" }))
+        XCTAssertEqual(field.before, "see you tomorrow ")
+        XCTAssertEqual(field.after, "again")
+        press("thanks ")
+        XCTAssertEqual(field.before + field.after, "see you tomorrow thanks again")
+    }
+
+    func testLiteralMovesPastOnlyOneSpace() throws {
+        field.before = "see teh"
+        field.after = "  again"
+        typing.documentChanged()
+        typing.accept(try XCTUnwrap(typing.suggestions.first { $0.kind == .literal }))
+        XCTAssertEqual(field.before, "see teh ")
+        XCTAssertEqual(field.after, " again")
     }
 
     func testShiftRerendersSuggestionsAndTracksFieldTraits() {

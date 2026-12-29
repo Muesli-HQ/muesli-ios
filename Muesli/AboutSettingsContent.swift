@@ -325,6 +325,14 @@ struct OpenSourceLibrary: Identifiable, Equatable {
             url: URL(string: "https://huggingface.co/lukeslp/chime")!
         ),
         OpenSourceLibrary(
+            id: "aalto-ite",
+            name: "Aalto ITE typing dataset",
+            license: "CC BY 4.0",
+            detail: "Correction confidence trained on English typing examples from Katri Leino’s Aalto ITE dataset.",
+            icon: "keyboard",
+            url: URL(string: "https://doi.org/10.5281/zenodo.12528163")!
+        ),
+        OpenSourceLibrary(
             id: "tatoeba",
             name: "Tatoeba",
             license: "CC BY 2.0 FR",

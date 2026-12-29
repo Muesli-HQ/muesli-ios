@@ -57,9 +57,11 @@ final class KeyboardTypingController {
     /// Applied when the typed word ends.
     @ObservationIgnored private var correction: String?
     /// The last correction, while Delete can still undo it.
-    @ObservationIgnored private var undoable: (typed: String, result: String)?
-    /// Text ending in a space the keyboard added after a suggestion; punctuation replaces that space.
-    @ObservationIgnored private var addedSpaceAfter: String?
+    @ObservationIgnored private var undoable: (typed: String, separator: String, result: String)?
+    /// Delay a dot until we can distinguish a sentence ending from a domain.
+    @ObservationIgnored private var pendingPeriod: (typed: String, correction: String)?
+    private enum SuggestionSpace { case inserted, reused }
+    @ObservationIgnored private var suggestionSpace: SuggestionSpace?
     @ObservationIgnored private var lastSpace: Date?
     @ObservationIgnored private var lastShiftTap: Date?
     // Scope space shortcuts and undo to the document and caret where we made the edit.
@@ -102,19 +104,29 @@ final class KeyboardTypingController {
         touch.sync("")
         page = .letters
         shift = .off
-        undoable = nil
-        addedSpaceAfter = nil
-        lastSpace = nil
-        editLocation = nil
+        clearPendingEdits()
         capitalizedFor = nil
         documentChanged()
     }
 
     private func validateLocation(_ target: any KeyboardTextTarget) {
         guard let editLocation, target.hasSelection || editLocation != EditLocation(target) else { return }
-        self.editLocation = nil
+        clearPendingEdits()
+    }
+
+    // The proxy can report identical surrounding text at different positions.
+    // A host selection change invalidates even an apparently matching edit.
+    func hostSelectionChanged() {
+        clearPendingEdits()
+        touch.sync("")
+        documentChanged()
+    }
+
+    private func clearPendingEdits() {
+        editLocation = nil
+        pendingPeriod = nil
         undoable = nil
-        addedSpaceAfter = nil
+        suggestionSpace = nil
         lastSpace = nil
     }
 
@@ -135,18 +147,24 @@ final class KeyboardTypingController {
         touch.append(tap)
         guard let target else { return }
         validateLocation(target)
-        editLocation = nil
-        undoable = nil
-        lastSpace = nil
+        let space = suggestionSpace
+        clearPendingEdits()
+        if character == ".", let correction, !target.hasSelection {
+            let typed = KeyboardSuggestionEngine.Context.trailingWord(of: target.textBeforeCursor)
+            if !typed.isEmpty { pendingPeriod = (typed, correction) }
+        }
         if let first = character.first, !KeyboardSuggestionEngine.Context.isWordCharacter(first), !first.isNumber {
             // A dot or @ may be the start of a domain or address.
             if ",!?:;)".contains(first) { applyCorrection() }
-            if ".,!?:;)".contains(first), let added = addedSpaceAfter, target.textBeforeCursor.hasSuffix(added) {
-                target.deleteBackward()
+            if ".,!?:;)".contains(first), let space, target.textBeforeCursor.hasSuffix(" ") {
+                switch space {
+                case .inserted: target.deleteBackward()
+                case .reused: target.moveCursor(by: -1)
+                }
             }
         }
-        addedSpaceAfter = nil
         target.insert(character)
+        if pendingPeriod != nil { editLocation = EditLocation(target) }
         if shift == .on { shift = .off }
         // Apple's keyboard goes back to letters after an apostrophe ("don't").
         if page != .letters, character == "'" { page = .letters }
@@ -158,7 +176,14 @@ final class KeyboardTypingController {
         validateLocation(target)
         undoable = nil
         let before = target.textBeforeCursor
-        if let lastSpace, now().timeIntervalSince(lastSpace) < Self.doubleSpaceInterval,
+        let period = pendingPeriod
+        pendingPeriod = nil
+        if let period, before.hasSuffix(period.typed + "."), !target.hasSelection,
+           autocorrectEnabled(), suggestionsEnabled(), target.autocorrection != .no {
+            replaceLast(period.typed.count + 1, with: period.correction + ". ")
+            undoable = (period.typed, ". ", period.correction + ". ")
+            lastSpace = now()
+        } else if let lastSpace, now().timeIntervalSince(lastSpace) < Self.doubleSpaceInterval,
            before.hasSuffix(" "), let last = before.dropLast().last, last.isLetter || last.isNumber {
             target.deleteBackward()
             target.insert(". ")
@@ -171,16 +196,14 @@ final class KeyboardTypingController {
             lastSpace = now()
         }
         editLocation = lastSpace == nil ? nil : EditLocation(target)
-        addedSpaceAfter = nil
+        suggestionSpace = nil
         page = .letters
         documentChanged()
     }
 
     func enter() {
         applyCorrection()
-        undoable = nil
-        addedSpaceAfter = nil
-        lastSpace = nil
+        clearPendingEdits()
         target?.insert("\n")
         page = .letters
         documentChanged()
@@ -190,11 +213,12 @@ final class KeyboardTypingController {
         guard let target else { return }
         validateLocation(target)
         editLocation = nil
+        pendingPeriod = nil
         lastSpace = nil
-        addedSpaceAfter = nil
+        suggestionSpace = nil
         if let undoable, !target.hasSelection, target.textBeforeCursor.hasSuffix(undoable.result) {
-            engine.declined.insert(undoable.typed.lowercased())
-            replaceLast(undoable.result.count, with: undoable.typed + " ")
+            engine.declined.insert(KeyboardPersonalWords.key(undoable.typed))
+            replaceLast(undoable.result.count, with: undoable.typed + undoable.separator)
         } else {
             target.deleteBackward()
         }
@@ -205,7 +229,7 @@ final class KeyboardTypingController {
     /// Delete held down for a while.
     func deleteWord() {
         guard let target else { return }
-        undoable = nil
+        clearPendingEdits()
         let before = target.textBeforeCursor
         let trimmed = before.reversed().drop { $0 == " " }.drop { !$0.isWhitespace }
         for _ in 0..<max(before.count - trimmed.count, 1) { target.deleteBackward() }
@@ -225,30 +249,31 @@ final class KeyboardTypingController {
 
     func moveCursor(by offset: Int) {
         guard offset != 0 else { return }
-        undoable = nil
-        addedSpaceAfter = nil
-        lastSpace = nil
+        clearPendingEdits()
         target?.moveCursor(by: offset)
     }
 
     func accept(_ suggestion: KeyboardSuggestion) {
         guard let target else { return }
         let typed = KeyboardSuggestionEngine.Context.trailingWord(of: target.textBeforeCursor)
-        undoable = nil
+        clearPendingEdits()
         if suggestion.text.count == typed.count { touch.learn(suggestion.text) }
         let next = target.textAfterCursor.first
         let separator = next?.isWhitespace == true || next?.isPunctuation == true ? "" : " "
         if suggestion.kind == .literal {
-            engine.declined.insert(typed.lowercased())
+            engine.declined.insert(KeyboardPersonalWords.key(typed))
             if !separator.isEmpty { target.insert(separator) }
         } else {
             replaceLast(typed.count, with: suggestion.text + separator)
         }
         // Reuse one ordinary space without skipping punctuation, tabs or a line break.
-        if next == " " { target.moveCursor(by: 1) }
-        lastSpace = nil
-        addedSpaceAfter = separator.isEmpty ? nil : suggestion.text + separator
-        editLocation = separator.isEmpty ? nil : EditLocation(target)
+        if next == " " {
+            target.moveCursor(by: 1)
+            suggestionSpace = .reused
+        } else if !separator.isEmpty {
+            suggestionSpace = .inserted
+        }
+        if suggestionSpace != nil { editLocation = EditLocation(target) }
         if shift == .on { shift = .off }
         documentChanged()
     }
@@ -261,7 +286,7 @@ final class KeyboardTypingController {
         let typed = KeyboardSuggestionEngine.Context.trailingWord(of: target.textBeforeCursor)
         guard !typed.isEmpty else { return }
         replaceLast(typed.count, with: correction)
-        if let separator { undoable = (typed, correction + separator) }
+        if let separator { undoable = (typed, separator, correction + separator) }
     }
 
     private func replaceLast(_ count: Int, with text: String) {

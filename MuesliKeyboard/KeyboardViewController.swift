@@ -182,7 +182,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
-        typing.documentChanged()
+        typing.hostSelectionChanged()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -229,8 +229,8 @@ private extension KeyboardViewController {
                 guard let self, self.appearanceGuard.generation == generation else { return }
                 var words: Set<String> = [], replacements: [String: String] = [:]
                 for entry in lexicon.entries {
-                    let input = entry.userInput.lowercased()
-                    if input == entry.documentText.lowercased() { words.insert(input) } else { replacements[input] = entry.documentText }
+                    let input = KeyboardPersonalWords.key(entry.userInput)
+                    if input == KeyboardPersonalWords.key(entry.documentText) { words.insert(input) } else { replacements[input] = entry.documentText }
                 }
                 self.typing.engine.lexicon = words
                 self.typing.engine.replacements = replacements
@@ -247,14 +247,24 @@ private extension KeyboardViewController {
         guard hasFullAccess else { return }
         let generation = appearanceGuard.generation
         vocabularyTask = Task { [weak self] in
-            let personal = await Task.detached(priority: .utility) {
+            let read = Task.detached(priority: .utility) { () -> KeyboardPersonalWords? in
+                guard !Task.isCancelled else { return nil }
                 let store = SharedStore()
+                let results = try? store.recentResults(limit: 300)
+                guard !Task.isCancelled else { return nil }
+                let words = try? store.customWords()
+                guard !Task.isCancelled else { return nil }
                 return KeyboardPersonalWords(
-                    dictations: (try? store.recentResults(limit: 300))?.map(\.text) ?? [],
-                    customWords: (try? store.customWords())?.filter(\.isEnabled).map { $0.replacement ?? $0.word } ?? []
+                    dictations: results?.map(\.text) ?? [],
+                    customWords: words?.filter(\.isEnabled).map { $0.replacement ?? $0.word } ?? []
                 )
-            }.value
-            guard !Task.isCancelled, let self, self.appearanceGuard.generation == generation, self.hasFullAccess else { return }
+            }
+            let personal = await withTaskCancellationHandler {
+                await read.value
+            } onCancel: {
+                read.cancel()
+            }
+            guard let personal, !Task.isCancelled, let self, self.appearanceGuard.generation == generation, self.hasFullAccess else { return }
             self.typing.engine.personal = personal
             self.typing.documentChanged()
         }

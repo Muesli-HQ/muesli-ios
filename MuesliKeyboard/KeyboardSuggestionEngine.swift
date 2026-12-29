@@ -19,6 +19,11 @@ struct KeyboardSuggestion: Equatable, Identifiable {
 /// Built on the device from history already in the App Group. Typed text is
 /// never stored.
 struct KeyboardPersonalWords: Sendable {
+    /// Use the same lookup key for dictations, custom words and correction decisions.
+    static func key(_ word: String) -> String {
+        word.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+    }
+
     private(set) var forms: [String: String] = [:]
     private(set) var counts: [String: Int] = [:]
     private(set) var followers: [String: [String: Int]] = [:]
@@ -29,13 +34,14 @@ struct KeyboardPersonalWords: Sendable {
 
     init(dictations: [String] = [], customWords: [String] = []) {
         for text in dictations {
+            if Task.isCancelled { return }
             for sentence in text.split(whereSeparator: { ".!?\n".contains($0) }) {
                 var previous: String?
                 for piece in sentence.split(separator: " ") {
                     let word = piece.trimmingCharacters(in: .punctuationCharacters)
                         .replacingOccurrences(of: "\u{2019}", with: "'")
                     guard !word.isEmpty, word.allSatisfy({ $0.isLetter || $0 == "'" }) else { previous = nil; continue }
-                    let key = word.lowercased()
+                    let key = KeyboardPersonalWords.key(word)
                     counts[key, default: 0] += 1
                     total += 1
                     // The first word of a sentence has a capital of its own.
@@ -46,7 +52,8 @@ struct KeyboardPersonalWords: Sendable {
             }
         }
         for word in customWords where !word.isEmpty && !word.contains(" ") {
-            let key = word.lowercased()
+            if Task.isCancelled { return }
+            let key = KeyboardPersonalWords.key(word)
             dictionary.insert(key)
             forms[key] = word
             counts[key, default: 0] += 5
@@ -106,7 +113,7 @@ struct KeyboardSuggestionEngine {
     func output(context: Context, model: KeyboardWordModel, autocorrects: Bool) -> Output {
         let probability = Probability(context: context, model: model, personal: personal, neural: neural, chimeScores: chimeScores)
         var mass = [Double](repeating: 0, count: 26)
-        let key = context.partial.lowercased()
+        let key = KeyboardPersonalWords.key(context.partial)
         let candidates = completions(of: key, probability, mass: &mass)
         let floor = mass.reduce(0, +) * 0.0005
         var odds = [Character: Double]()
@@ -114,8 +121,128 @@ struct KeyboardSuggestionEngine {
             for i in mass.indices { odds[Character(UnicodeScalar(97 + i)!)] = log1p(mass[i] / floor) }
         }
         var result = suggestions(context, probability, autocorrects, candidates)
+        if autocorrects, result.suggestions.count < Self.shown {
+            addAlternatives(to: &result, partial: context.partial, probability: probability)
+        }
+        if autocorrects {
+            rankAlternatives(&result, partial: context.partial, probability: probability)
+        }
         result.odds = odds
         return result
+    }
+
+    /// Only fill unused places after prefix, dictionary and correction selection.
+    /// Neither the spacebar decision nor next-key hit targets use these alternatives.
+    private func addAlternatives(to result: inout Output, partial: String, probability: Probability) {
+        let key = KeyboardPersonalWords.key(partial)
+        guard (2...24).contains(taps.count), key.elementsEqual(taps.map(\.letter)),
+              partial.dropFirst().allSatisfy(\.isLowercase),
+              !declined.contains(key), replacements[key] == nil,
+              !personal.isKnown(key), !lexicon.contains(key) else { return }
+
+        // Longer unknown words already went through one-edit search unless we
+        // chose a correction. Real words can still be one key off ("foe"/"for").
+        guard taps.count == 2 || result.correction != nil || isKnown(partial) else { return }
+        let originalCount = result.suggestions.count
+        for repair in repairs(of: partial, probability, forDisplay: true) {
+            let lower = repair.text.lowercased()
+            guard lower != key, !result.suggestions.contains(where: { $0.text.lowercased() == lower }) else { continue }
+            result.suggestions.append(.init(text: Self.matchCase(repair.text, of: partial), kind: .word))
+            if result.suggestions.count == Self.shown { break }
+        }
+        if originalCount < 2 { result.suggestions = Self.centred(result.suggestions) }
+    }
+
+    /// Rescore same-length spelling alternatives after generation. Never evict
+    /// a completion or override a touch-based decision at a key boundary.
+    private func rankAlternatives(_ output: inout Output, partial: String, probability: Probability) {
+        guard let model, (2...24).contains(taps.count), !output.suggestions.isEmpty,
+              partial.dropFirst().allSatisfy(\.isLowercase),
+              taps.allSatisfy({ max(abs($0.offset.x), abs($0.offset.y)) <= 0.18 }) else { return }
+        let key = KeyboardPersonalWords.key(partial)
+        guard key.elementsEqual(taps.map(\.letter)), !declined.contains(key),
+              replacements[key] == nil, !personal.isKnown(key), !lexicon.contains(key) else { return }
+        let primary = output.suggestions.count > 1 ? 1 : 0
+        let original = output.correction?.lowercased()
+        if let original, original == key || original.count != taps.count { return }
+        let hasCompletion = output.suggestions.contains {
+            let word = $0.text.lowercased()
+            return word != key && word.hasPrefix(key)
+        }
+        if hasCompletion {
+            // Keep the prefix and spacebar behavior intact. Move a spelling
+            // alternative to the center only with strong contextual support.
+            guard original == nil, output.suggestions.count > 1, !probability.chimeScores.isEmpty,
+                  output.suggestions[primary].text.lowercased().hasPrefix(key) else { return }
+            let completion = output.suggestions[primary].text.lowercased()
+            let baseline = probability.of(word: model.word(for: completion), key: completion)
+            var best = baseline * 100
+            var winner = primary
+            for (index, suggestion) in output.suggestions.enumerated() where index != primary {
+                let word = suggestion.text.lowercased()
+                guard word != key, word.count == taps.count, let id = model.word(for: word),
+                      (probability.chimeScores[id] ?? 0) >= 0.05 else { continue }
+                let score = probability.of(word: id, key: word)
+                if score > best {
+                    best = score
+                    winner = index
+                }
+            }
+            output.suggestions.swapAt(primary, winner)
+            return
+        }
+        let literal = model.word(for: key)
+        let literalScore = log(probability.of(word: literal, key: key))
+        var ranked = [(index: Int, score: Double)]()
+        for (index, suggestion) in output.suggestions.enumerated() {
+            let word = suggestion.text.lowercased()
+            guard word != key else { continue }
+            guard word.count == taps.count, let id = model.word(for: word),
+                  model.count(of: id) >= 20 else { continue }
+            let edits = zip(key, word).filter { $0 != $1 }
+            guard edits.count == 1, let edit = edits.first, Self.areNeighbours(edit.0, edit.1) else { continue }
+            let likelihood = log(probability.of(word: id, key: word))
+            let features: [Double] = [
+                Double(taps.count), taps.count == 2 ? 1 : 0, taps.count == 3 ? 1 : 0,
+                key.first == word.first ? 1 : 0, key.last == word.last ? 1 : 0,
+                likelihood, log(Double(model.count(of: id))), likelihood - literalScore,
+                log1p(Double(literal.map { model.count(of: $0) } ?? 0)),
+                log1p(1000 * (probability.chimeScores[id] ?? 0)),
+                log(probability.neural?.boost(id) ?? 1),
+                index == primary ? 1 : 0, original == word ? 1 : 0,
+                Double(output.suggestions.count)
+            ]
+            let score = KeyboardCandidateRanker.score(features)
+            ranked.append((index, score))
+        }
+        guard !ranked.isEmpty else { return }
+        applyRanking(ranked, to: &output, partial: partial, primary: primary, literal: literal)
+    }
+
+    private func applyRanking(_ ranked: [(index: Int, score: Double)], to output: inout Output,
+                              partial: String, primary: Int, literal: Int?) {
+        guard let top = ranked.max(by: { $0.score < $1.score }) else { return }
+        if output.correction != nil {
+            // Only reconsider an existing correction if the ranker evaluated it.
+            guard let current = ranked.first(where: { $0.index == primary }) else { return }
+            if current.score < KeyboardCandidateRanker.keep {
+                output.correction = nil
+                output.suggestions[primary] = .init(text: output.suggestions[primary].text, kind: .word)
+            }
+            return
+        }
+
+        let choice = output.suggestions[top.index]
+        let margin = top.score - (ranked.filter { $0.index != top.index }.map(\.score).max() ?? -.infinity)
+        if margin >= 1, top.index != primary, ranked.contains(where: { $0.index == primary }) {
+            output.suggestions.swapAt(primary, top.index)
+        }
+        guard top.score >= KeyboardCandidateRanker.promote, margin >= 1,
+              literal == nil, !isKnown(partial), output.suggestions.count < Self.shown else { return }
+        let others = output.suggestions.filter { $0 != choice }
+        output.correction = choice.text
+        output.suggestions = [.init(text: partial, kind: .literal),
+                              .init(text: choice.text, kind: .correction)] + others
     }
 
     private func suggestions(_ context: Context, _ probability: Probability, _ autocorrects: Bool, _ candidates: [String]) -> Output {
@@ -128,14 +255,32 @@ struct KeyboardSuggestionEngine {
         }
 
         let partial = context.partial
-        let correction = autocorrects ? self.correction(for: partial, probability) : nil
+        var correction = autocorrects ? self.correction(for: partial, probability) : nil
+        let proposal = autocorrects && correction == nil ? spellingProposal(for: partial, probability) : nil
+        if let proposal, proposal.shouldCommit {
+            correction = Self.matchCase(proposal.word, of: partial)
+        }
         var completions = candidates
             .filter { $0.caseInsensitiveCompare(partial) != .orderedSame || $0 != partial && correction == nil }
             .map { Self.matchCase($0, of: partial) }
             .filter { $0 != partial && $0 != correction }
+        // A final letter on the way to a longer word is weak evidence of
+        // an extra tap. Prefer the completion over silently trimming the stem.
+        if let correction, partial.count >= 3, correction.lowercased() == partial.dropLast().lowercased(),
+           replacements[KeyboardPersonalWords.key(partial)] == nil,
+           partial.lowercased().elementsEqual(taps.map(\.letter)),
+           taps.allSatisfy({ max(abs($0.offset.x), abs($0.offset.y)) <= 0.18 }),
+           let first = completions.first, first.lowercased().hasPrefix(partial.lowercased()) {
+            let choices = (completions + [correction]).prefix(Self.shown)
+            return Output(suggestions: Self.centred(choices.map { .init(text: $0, kind: .word) }))
+        }
         if let correction {
             return Output(suggestions: [.init(text: partial, kind: .literal), .init(text: correction, kind: .correction)]
                 + completions.prefix(1).map { .init(text: $0, kind: .word) }, correction: correction)
+        }
+        if let proposal, completions.count < Self.shown {
+            let alternative = Self.matchCase(proposal.word, of: partial)
+            if !completions.contains(alternative) { completions.append(alternative) }
         }
         if completions.count < Self.shown, !isKnown(partial) {
             for candidate in repairs(of: partial, probability).prefix(Self.shown) {
@@ -147,7 +292,7 @@ struct KeyboardSuggestionEngine {
         if fallback, let model, (2...32).contains(partial.count) {
             // Try the system dictionary only after local prefixes and repairs
             // run out. Never promote these to automatic corrections.
-            let key = partial.lowercased()
+            let key = KeyboardPersonalWords.key(partial)
             let known = isKnown(partial)
             func add(_ word: String, prefix: Bool) {
                 let lower = word.lowercased()
@@ -188,7 +333,7 @@ struct KeyboardSuggestionEngine {
 
     private func completions(of prefix: String, _ probability: Probability, mass: inout [Double]) -> [String] {
         guard let model else { return [] }
-        let key = prefix.replacingOccurrences(of: "\u{2019}", with: "'")
+        let key = prefix
         let length = key.utf8.count
         var scores = [String: Double]()
         var leaders = [(Int, Double)]()
@@ -240,7 +385,7 @@ struct KeyboardSuggestionEngine {
     // MARK: - Correction
 
     func isKnown(_ word: String) -> Bool {
-        let key = word.lowercased()
+        let key = KeyboardPersonalWords.key(word)
         if personal.isKnown(key) || lexicon.contains(key) { return true }
         if let index = model?.word(for: key) {
             // 0 and 1 are the builder's "known, but don't push it" marks.
@@ -250,8 +395,20 @@ struct KeyboardSuggestionEngine {
         return isSpelledCorrectly(word)
     }
 
+    /// Keep valid words, contact names, shortcuts and deliberate spellings intact.
+    /// Only reconsider a complete set of local keypresses, never restored host text.
+    private func spellingProposal(for partial: String, _ probability: Probability) -> KeyboardSpellingDecoder.Proposal? {
+        let key = KeyboardPersonalWords.key(partial)
+        guard let model, key.count >= 3, key.elementsEqual(taps.map(\.letter)),
+              partial.dropFirst().allSatisfy(\.isLowercase), !declined.contains(key),
+              !isKnown(partial), model.word(for: key) == nil else { return nil }
+        return KeyboardSpellingDecoder(model: model).propose(key) { id in
+            log(probability.of(word: id, key: personal.total == 0 ? "" : model.text(of: id).lowercased()))
+        }
+    }
+
     private func correction(for partial: String, _ probability: Probability) -> String? {
-        let key = partial.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let key = KeyboardPersonalWords.key(partial)
         guard !declined.contains(key) else { return nil }
         if let replacement = replacements[key] { return replacement }
         guard let model, !personal.dictionary.contains(key) else { return nil }
@@ -496,10 +653,11 @@ struct KeyboardSuggestionEngine {
 
     /// Words one slip away from what was typed, best first: a neighbouring
     /// key, two letters swapped, one missed or one too many.
-    private func repairs(of partial: String, _ probability: Probability) -> [Repair] {
+    private func repairs(of partial: String, _ probability: Probability, forDisplay: Bool = false) -> [Repair] {
         guard let model else { return [] }
         let typed = Array(partial.lowercased().utf8)
         guard typed.count >= 2, typed.count <= 24, typed.allSatisfy({ (97...122).contains($0) || $0 == 39 }) else { return [] }
+        guard !forDisplay || taps.count == typed.count else { return [] }
         var best: [Int: (score: Double, cost: Double)] = [:]
         func consider(_ letters: [UInt8], _ cost: Double) {
             guard let word = model.word(bytes: letters), model.count(of: word) >= 20 else { return }
@@ -515,19 +673,34 @@ struct KeyboardSuggestionEngine {
                 letters.swapAt(index, index + 1)
                 consider(letters, 1.5 + firstLetter)
             }
-            // Two-letter words are too short to guess at any further.
-            guard typed.count >= 3 else { continue }
+            // Short substitutions can be shown for manual selection only.
+            guard typed.count >= 3 || forDisplay else { continue }
             var shorter = typed
             shorter.remove(at: index)
             let doubled = index > 0 && typed[index - 1] == typed[index]
-            consider(shorter, (doubled ? 1.5 : 3.5) + firstLetter)
+            // Avoid offering arbitrary truncations of correctly typed words.
+            if typed.count >= 3, !forDisplay || doubled {
+                consider(shorter, (doubled ? 1.5 : 3.5) + firstLetter)
+            }
+            let tap = forDisplay ? taps[index] : nil
+            let minimum = tap?.candidates.reduce(Double.infinity) { min($0, $1.1) } ?? 0
             for letter in alphabet where letter != typed[index] {
                 var letters = typed
                 letters[index] = letter
-                consider(letters, (Self.areNeighbours(Character(UnicodeScalar(typed[index])), Character(UnicodeScalar(letter))) ? 2 : 5) + firstLetter)
+                let target = Character(UnicodeScalar(letter))
+                let nearby = Self.areNeighbours(Character(UnicodeScalar(typed[index])), target)
+                if let tap {
+                    guard nearby else { continue }
+                    // Discount a neighbour near the touch boundary. Retain the
+                    // usual neighbour cost when the tap was squarely centred.
+                    let distance = tap.candidates.first { $0.0 == target }?.1 ?? .infinity
+                    consider(letters, min(2, distance - minimum))
+                } else {
+                    consider(letters, (nearby ? 2 : 5) + firstLetter)
+                }
             }
         }
-        if typed.count >= 3 {
+        if typed.count >= 3, !forDisplay {
             for index in 0...typed.count {
                 for letter in alphabet {
                     var letters = typed
@@ -602,7 +775,7 @@ struct KeyboardSuggestionEngine {
             let word = trailingWord(of: String(text.suffix(40)))
             guard !word.isEmpty else { return (nil, nil) }
             text.removeLast(word.count)
-            return (model.word(for: word), word.lowercased().replacingOccurrences(of: "\u{2019}", with: "'"))
+            return (model.word(for: word), KeyboardPersonalWords.key(word))
         }
     }
 

@@ -192,6 +192,82 @@ final class KeyboardTypingTests: XCTestCase {
         }
     }
 
+    func testReusedSpaceKeepsPunctuationNextToCompletion() throws {
+        for suffix in [" ", " again", "  again"] {
+            field.before = "see you tomo"
+            field.after = suffix
+            typing.begin()
+            typing.accept(try XCTUnwrap(typing.suggestions.first { $0.text == "tomorrow" }))
+            typing.type(",")
+            XCTAssertEqual(field.before, "see you tomorrow,")
+            XCTAssertEqual(field.after, suffix)
+        }
+    }
+
+    func testHostSelectionInvalidatesUndoEvenWithIdenticalProxyContext() {
+        press("see teh ")
+        XCTAssertEqual(field.before, "See the ")
+        typing.hostSelectionChanged()
+        typing.delete()
+        XCTAssertEqual(field.before, "See the")
+    }
+
+    func testHostSelectionInvalidatesReusedSpace() {
+        field.before = "see tomo"
+        field.after = " again"
+        typing.begin()
+        typing.accept(.init(text: "tomorrow", kind: .word))
+        typing.hostSelectionChanged()
+        typing.type(",")
+        XCTAssertEqual(field.before, "see tomorrow ,")
+    }
+
+    func testPeriodWaitsForSpaceAndKeepsUndo() {
+        press("i dont.")
+        XCTAssertEqual(field.before, "I dont.")
+        typing.space()
+        XCTAssertEqual(field.before, "I don't. ")
+        typing.delete()
+        XCTAssertEqual(field.before, "I dont. ")
+        XCTAssertTrue(typing.engine.declined.contains("dont"))
+    }
+
+    func testPeriodCorrectionExpiresOnHostMoveOrDomainContinuation() {
+        press("i dont.com ")
+        XCTAssertEqual(field.before, "I dont.com ")
+        press("dont.")
+        typing.hostSelectionChanged()
+        typing.space()
+        XCTAssertEqual(field.before, "I dont.com dont. ")
+    }
+
+    func testCustomApostropheKeysPreservePreferredSpelling() throws {
+        var engine = try engine()
+        engine.personal = KeyboardPersonalWords(customWords: ["Vor’flux"])
+        for prefix in ["vor’", "vor'"] {
+            let choices = engine.output(before: "open " + prefix, autocorrects: true)
+            XCTAssertTrue(choices.suggestions.contains { $0.text == "Vor’flux" })
+        }
+        XCTAssertTrue(engine.isKnown("Vor’flux"))
+    }
+
+    func testDecliningCurlyApostropheAlsoBlocksStraightShortcut() {
+        typing.engine.replacements = ["x'y": "expanded"]
+        field.before = "say x’y"
+        typing.begin()
+        typing.space()
+        XCTAssertEqual(field.before, "say expanded ")
+        typing.delete()
+        XCTAssertEqual(field.before, "say x’y ")
+        press("x'y ")
+        XCTAssertEqual(field.before, "say x’y x'y ")
+        typing.engine.declined = []
+        field.before = "say x’y"
+        typing.begin()
+        typing.accept(.init(text: "x’y", kind: .literal))
+        XCTAssertTrue(typing.engine.declined.contains("x'y"))
+    }
+
     func testCompletionMovesPastOneExistingSpace() throws {
         field.before = "see you tomo"
         field.after = " again"
@@ -471,6 +547,136 @@ final class KeyboardTypingTests: XCTestCase {
             typing.space()
             XCTAssertEqual(field.before.lowercased(), prefix + (edge == 0 ? "yoa " : "this "))
         }
+    }
+
+    func testSpellingSearchCanRepairTwoCenteredSubstitutions() throws {
+        let decoder = try KeyboardSpellingDecoder(model: XCTUnwrap(KeyboardWordModel.bundled))
+        let target = try XCTUnwrap(decoder.model.word(for: "keyboard"))
+        let proposal = try XCTUnwrap(decoder.propose("keybozrf") { $0 == target ? -1 : -20 })
+        XCTAssertEqual(proposal.word.lowercased(), "keyboard")
+        XCTAssertTrue(proposal.shouldCommit)
+        XCTAssertNil(decoder.propose("k3y") { _ in -1 })
+        XCTAssertNil(decoder.propose("aa") { _ in -1 })
+        XCTAssertFalse(KeyboardCorrectionConfidence.accepts([]))
+    }
+
+    func testCenteredSpellingRepairAndUndo() {
+        field.before = "thank "
+        typing.begin()
+        tapWord("uou")
+        XCTAssertTrue(typing.suggestions.contains { $0.kind == .correction && $0.text == "you" })
+        typing.space()
+        XCTAssertEqual(field.before, "thank you ")
+        typing.delete()
+        XCTAssertEqual(field.before, "thank uou ")
+        tapWord("uou")
+        typing.space()
+        XCTAssertEqual(field.before, "thank uou uou ")
+    }
+
+    func testSpellingFallbackRespectsUserVocabularyAndDisabledCorrections() {
+        for mode in 0...2 {
+            field.before = "thank "
+            typing.engine.lexicon = mode == 0 ? ["uou"] : []
+            typing.engine.personal = KeyboardPersonalWords(customWords: mode == 1 ? ["uou"] : [])
+            typing.autocorrectEnabled = { mode != 2 }
+            typing.begin()
+            tapWord("uou")
+            typing.space()
+            XCTAssertEqual(field.before, "thank uou ")
+        }
+    }
+
+    func testNeighbourAlternativesKeepCompletionsAndSpaceDecision() throws {
+        field.before = "waiting "
+        typing.begin()
+        tapWord("foe")
+        let output = typing.engine.output(before: field.before, autocorrects: true)
+        XCTAssertNil(output.correction)
+        XCTAssertTrue(output.suggestions.contains { $0.kind == .word && $0.text == "for" })
+        XCTAssertEqual(output.suggestions[1].text, "foes")
+        XCTAssertEqual(output.odds, typing.engine.output(before: field.before, autocorrects: false).odds)
+        typing.space()
+        XCTAssertEqual(field.before, "waiting foe ")
+    }
+
+    func testStrongContextCanReorderButNeverRemoveCompletions() throws {
+        field.before = "waiting "
+        typing.begin()
+        tapWord("foe")
+        var engine = typing.engine
+        let id = try XCTUnwrap(engine.model?.word(for: "for"))
+        let before = engine.output(before: field.before, autocorrects: true)
+        engine.chimeScores = [id: 0.6]
+        let after = engine.output(before: field.before, autocorrects: true)
+        XCTAssertEqual(after.suggestions[1].text, "for")
+        XCTAssertEqual(Set(after.suggestions.map(\.text)), Set(before.suggestions.map(\.text)))
+        XCTAssertNil(after.correction)
+        engine.declined = ["foe"]
+        XCTAssertNil(engine.output(before: field.before, autocorrects: true).correction)
+    }
+
+    func testConfidentShortCorrectionKeepsLiteralAndSupportsUndo() throws {
+        field.before = "going "
+        typing.begin()
+        let id = try XCTUnwrap(typing.engine.model?.word(for: "to"))
+        typing.engine.chimeScores = [id: 0.7]
+        tapWord("tk")
+        XCTAssertTrue(typing.suggestions.contains { $0.text == "tk" && $0.kind == .literal })
+        XCTAssertTrue(typing.suggestions.contains { $0.text == "to" && $0.kind == .correction })
+        typing.space()
+        XCTAssertEqual(field.before, "going to ")
+        typing.delete()
+        XCTAssertEqual(field.before, "going tk ")
+        XCTAssertTrue(typing.engine.declined.contains("tk"))
+    }
+
+    func testContextCannotPromoteProtectedShortWords() throws {
+        field.before = "going "
+        typing.begin()
+        tapWord("tk")
+        var engine = typing.engine
+        let id = try XCTUnwrap(engine.model?.word(for: "to"))
+        engine.chimeScores = [id: 0.7]
+        XCTAssertNil(engine.output(before: field.before, autocorrects: false).correction)
+        engine.lexicon = ["tk"]
+        XCTAssertNil(engine.output(before: field.before, autocorrects: true).correction)
+        engine.lexicon = []
+        engine.personal = KeyboardPersonalWords(customWords: ["tk"])
+        XCTAssertNil(engine.output(before: field.before, autocorrects: true).correction)
+        engine.personal = KeyboardPersonalWords()
+        engine.declined = ["tk"]
+        XCTAssertNil(engine.output(before: field.before, autocorrects: true).correction)
+    }
+
+    func testCenteredPartialWordIsNotTrimmedOnSpace() {
+        field.before = "next "
+        typing.begin()
+        tapWord("weeke")
+        XCTAssertTrue(typing.suggestions.contains { $0.text.lowercased() == "weekend" })
+        XCTAssertFalse(typing.suggestions.contains { $0.kind == .correction && $0.text == "week" })
+        typing.space()
+        XCTAssertEqual(field.before, "next weeke ")
+    }
+
+    func testShortNeighbourNeedsMatchingTapsAndPermission() {
+        field.before = "one "
+        typing.begin()
+        tapWord("kf")
+        var engine = typing.engine
+        func offersOf(_ enabled: Bool = true) -> Bool {
+            engine.output(before: "one kf", autocorrects: enabled).suggestions.contains { $0.text == "of" }
+        }
+        XCTAssertTrue(offersOf())
+        XCTAssertFalse(offersOf(false))
+        engine.declined = ["kf"]
+        XCTAssertFalse(offersOf())
+        engine.declined = []
+        engine.personal = KeyboardPersonalWords(customWords: ["kf"])
+        XCTAssertFalse(offersOf())
+        engine.personal = KeyboardPersonalWords()
+        engine.taps.removeAll()
+        XCTAssertFalse(offersOf())
     }
 
     func testCenteredShortTokensSurviveSpace() {

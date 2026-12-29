@@ -2,10 +2,22 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
+@available(iOS 18.0, *)
+struct MuesliWatchMirroredRecordingLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        MuesliRecordingLiveActivity.makeConfiguration()
+            .supplementalActivityFamilies([.small])
+    }
+}
+
 struct MuesliRecordingLiveActivity: Widget {
     var body: some WidgetConfiguration {
+        Self.makeConfiguration()
+    }
+
+    static func makeConfiguration() -> ActivityConfiguration<MuesliLiveActivityAttributes> {
         ActivityConfiguration(for: MuesliLiveActivityAttributes.self) { context in
-            LockScreenLiveActivityView(
+            AdaptiveLiveActivityLockScreenView(
                 state: context.state,
                 sessionID: context.attributes.sessionID,
                 kind: context.attributes.kind,
@@ -71,7 +83,7 @@ struct MuesliRecordingLiveActivity: Widget {
         }
     }
 
-    private func iconName(for phase: String) -> String {
+    private static func iconName(for phase: String) -> String {
         switch phase.lowercased() {
         case "listening", "recording":
             "mic.fill"
@@ -82,6 +94,100 @@ struct MuesliRecordingLiveActivity: Widget {
         default:
             "checkmark"
         }
+    }
+}
+
+private struct AdaptiveLiveActivityLockScreenView: View {
+    let state: MuesliLiveActivityAttributes.ContentState
+    let sessionID: String
+    let kind: String
+    let showsStopControl: Bool
+    let showsWaveform: Bool
+
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            ActivityFamilyAwareLockScreenView(
+                state: state,
+                sessionID: sessionID,
+                kind: kind,
+                showsStopControl: showsStopControl,
+                showsWaveform: showsWaveform
+            )
+        } else {
+            LockScreenLiveActivityView(
+                state: state,
+                sessionID: sessionID,
+                kind: kind,
+                showsStopControl: showsStopControl,
+                showsWaveform: showsWaveform
+            )
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct ActivityFamilyAwareLockScreenView: View {
+    @Environment(\.activityFamily) private var activityFamily
+    let state: MuesliLiveActivityAttributes.ContentState
+    let sessionID: String
+    let kind: String
+    let showsStopControl: Bool
+    let showsWaveform: Bool
+
+    var body: some View {
+        if activityFamily == .small {
+            WatchSmartStackLiveActivityView(
+                state: state,
+                sessionID: sessionID,
+                kind: kind,
+                showsStopControl: showsStopControl
+            )
+        } else {
+            LockScreenLiveActivityView(
+                state: state,
+                sessionID: sessionID,
+                kind: kind,
+                showsStopControl: showsStopControl,
+                showsWaveform: showsWaveform
+            )
+        }
+    }
+}
+
+/// Compact Smart Stack presentation mirrored onto paired Apple Watch.
+private struct WatchSmartStackLiveActivityView: View {
+    let state: MuesliLiveActivityAttributes.ContentState
+    let sessionID: String
+    let kind: String
+    let showsStopControl: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            LiveActivityLeadingMark()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.phase)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if state.isCapturingAudio {
+                    Text(state.startedAt, style: .timer)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                } else if !state.detail.isEmpty {
+                    Text(state.detail)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if showsStopControl && state.isCapturingAudio {
+                StopMeetingButton(sessionID: sessionID, kind: kind, size: 30)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
     }
 }
 

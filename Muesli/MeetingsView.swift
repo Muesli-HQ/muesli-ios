@@ -646,6 +646,7 @@ private struct MeetingActionStatusLabel: View {
 private enum MeetingSourceFilter: String, CaseIterable, Identifiable {
     case all
     case thisIPhone
+    case thisAppleWatch
     case fromMac
 
     var id: String { rawValue }
@@ -656,6 +657,8 @@ private enum MeetingSourceFilter: String, CaseIterable, Identifiable {
             "All"
         case .thisIPhone:
             "This \(DeviceKind.name)"
+        case .thisAppleWatch:
+            "Watch"
         case .fromMac:
             "From Mac"
         }
@@ -667,6 +670,8 @@ private enum MeetingSourceFilter: String, CaseIterable, Identifiable {
             true
         case .thisIPhone:
             session.isFromThisIPhone
+        case .thisAppleWatch:
+            session.isFromAppleWatch
         case .fromMac:
             session.isFromMac
         }
@@ -1116,6 +1121,12 @@ private struct MeetingSessionDetailView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: MuesliTheme.spacing8) {
                     detailBadge(session.sourceDisplayName, systemImage: session.sourceSystemImage)
+                    if session.isFromAppleWatch {
+                        detailBadge(
+                            session.isWatchRemoteIPhone ? "\(DeviceKind.name) mic" : "Watch mic",
+                            systemImage: session.isWatchRemoteIPhone ? DeviceKind.symbol : "mic.fill"
+                        )
+                    }
                     if shouldShowPostMeetingArtifacts, session.hasRetainedAudio {
                         detailBadge("Audio", systemImage: "waveform.path.ecg.rectangle")
                     }
@@ -1888,16 +1899,34 @@ private extension RecordingSession {
         syncOrigin == .fromMac
     }
 
+    var isFromAppleWatch: Bool {
+        syncOrigin == .thisAppleWatch
+    }
+
     var isFromThisIPhone: Bool {
-        !isFromMac
+        syncOrigin == .thisIPhone
     }
 
     var sourceDisplayName: String {
-        isFromMac ? "From Mac" : "This \(DeviceKind.name)"
+        switch syncOrigin {
+        case .fromMac:
+            "From Mac"
+        case .thisAppleWatch:
+            "Apple Watch"
+        case .thisIPhone:
+            "This \(DeviceKind.name)"
+        }
     }
 
     var sourceSystemImage: String {
-        isFromMac ? "desktopcomputer" : DeviceKind.symbol
+        switch syncOrigin {
+        case .fromMac:
+            "desktopcomputer"
+        case .thisAppleWatch:
+            "applewatch"
+        case .thisIPhone:
+            DeviceKind.symbol
+        }
     }
 }
 

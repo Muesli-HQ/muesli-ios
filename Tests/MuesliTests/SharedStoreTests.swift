@@ -697,7 +697,29 @@ final class SharedStoreTests: XCTestCase {
         let store = SharedStore(containerURL: directory)
         XCTAssertEqual(try store.resultsHistory(), [])
 
-        XCTAssertEqual(try sqliteInt("PRAGMA user_version", in: directory), 6)
+        XCTAssertEqual(try sqliteInt("PRAGMA user_version", in: directory), 7)
+        XCTAssertTrue(try sqliteColumnNames(table: "watch_import_jobs", in: directory).isSuperset(of: [
+            "capture_id",
+            "kind",
+            "source",
+            "state",
+            "expected_segment_count",
+            "session_id",
+            "manifest_payload",
+            "result_payload",
+            "failure_reason",
+            "updated_at",
+            "payload"
+        ]))
+        XCTAssertTrue(try sqliteColumnNames(table: "watch_import_segments", in: directory).isSuperset(of: [
+            "capture_id",
+            "segment_index",
+            "file_name",
+            "byte_count",
+            "sha256_hex",
+            "descriptor_payload",
+            "verified_at"
+        ]))
         XCTAssertTrue(try sqliteColumnNames(table: "result_history", in: directory).isSuperset(of: [
             "session_id",
             "text",
@@ -767,7 +789,7 @@ final class SharedStoreTests: XCTestCase {
         XCTAssertEqual(try sqliteString("SELECT text FROM result_history LIMIT 1", in: directory), "migrated dictation")
         XCTAssertEqual(try sqliteString("SELECT engine_identifier FROM result_history LIMIT 1", in: directory), "parakeet-v3")
         XCTAssertEqual(try sqliteString("SELECT replacement FROM custom_words LIMIT 1", in: directory), "Muesli")
-        XCTAssertEqual(try sqliteInt("PRAGMA user_version", in: directory), 6)
+        XCTAssertEqual(try sqliteInt("PRAGMA user_version", in: directory), 7)
     }
 
     func testResultsHistoryPersistsSortedResultsAfterOneOffResultIsCleared() throws {
@@ -2454,7 +2476,7 @@ final class SharedStoreTests: XCTestCase {
         XCTAssertEqual(try store.recordingSessions(), [expectedSession])
         XCTAssertEqual(try store.transcript(for: session.id), transcript)
         XCTAssertEqual(try store.customWords(), [customWord])
-        XCTAssertEqual(try sqliteInt("PRAGMA user_version", in: directory), 6)
+        XCTAssertEqual(try sqliteInt("PRAGMA user_version", in: directory), 7)
         XCTAssertEqual(try sqliteString("SELECT text FROM result_history LIMIT 1", in: directory), "legacy sqlite dictation")
         XCTAssertEqual(try sqliteString("SELECT audio_file_name FROM recording_sessions LIMIT 1", in: directory), "legacy.wav")
         XCTAssertEqual(try sqliteString("SELECT summary_text FROM transcripts LIMIT 1", in: directory), "Legacy notes")
@@ -2498,6 +2520,214 @@ final class SharedStoreTests: XCTestCase {
             }
             XCTAssertEqual(try app.keyboardModelSelectionRequest()?.id, newer.id)
         }
+    }
+
+    func testWatchImportJobsAndSegmentsPersistAndCascadeDelete() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SharedStore(containerURL: directory)
+        let captureID = UUID()
+
+        // Segment arriving before manifest creates stub parent job safely without FK failure.
+        let segment0 = PersistedWatchImportSegment(
+            captureID: captureID,
+            segmentIndex: 0,
+            fileName: "000000.m4a",
+            byteCount: 1024,
+            sha256Hex: "abc123",
+            descriptorPayload: Data("seg0".utf8),
+            verifiedAt: Date(timeIntervalSince1970: 1_000)
+        )
+        try store.saveWatchImportSegment(segment0)
+        XCTAssertEqual(try store.watchImportSegments(captureID: captureID), [segment0])
+        XCTAssertEqual(try store.watchImportJob(captureID: captureID)?.state, "receiving")
+
+        let job = PersistedWatchImportJob(
+            captureID: captureID,
+            kind: "meeting",
+            source: "watch",
+            state: "staged",
+            expectedSegmentCount: 2,
+            sessionID: captureID,
+            manifestPayload: Data("manifest".utf8),
+            resultPayload: nil,
+            failureReason: nil,
+            updatedAt: Date(timeIntervalSince1970: 1_050),
+            payload: Data("job-payload".utf8)
+        )
+        try store.saveWatchImportJob(job)
+
+        let segment1 = PersistedWatchImportSegment(
+            captureID: captureID,
+            segmentIndex: 1,
+            fileName: "000001.m4a",
+            byteCount: 2048,
+            sha256Hex: "def456",
+            descriptorPayload: Data("seg1".utf8),
+            verifiedAt: Date(timeIntervalSince1970: 1_060)
+        )
+        try store.saveWatchImportSegment(segment1)
+
+        XCTAssertEqual(try store.watchImportJob(captureID: captureID), job)
+        XCTAssertEqual(try store.watchImportJobs(), [job])
+        XCTAssertEqual(try store.watchImportSegments(captureID: captureID), [segment0, segment1])
+
+        // Deleting parent job cascades to segments via foreign key.
+        try store.deleteWatchImportJob(captureID: captureID)
+        XCTAssertNil(try store.watchImportJob(captureID: captureID))
+        XCTAssertEqual(try store.watchImportSegments(captureID: captureID), [])
+    }
+
+    func testRecentWatchResultSummariesFilterLimitAndBoundPreviews() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SharedStore(containerURL: directory)
+
+        // Unrelated iOS and Mac records must never appear in Watch summaries.
+        let phoneSession = RecordingSession(
+            requestID: UUID(),
+            kind: .quickDictation,
+            createdAt: Date(timeIntervalSince1970: 10_000),
+            startedAt: Date(timeIntervalSince1970: 9_990),
+            endedAt: Date(timeIntervalSince1970: 10_000),
+            phase: .completed,
+            source: "ios"
+        )
+        try store.saveSession(phoneSession)
+        try store.saveResult(DictationResult(
+            requestID: phoneSession.requestID!,
+            sessionID: phoneSession.id,
+            text: "Phone only note",
+            createdAt: phoneSession.createdAt,
+            engineIdentifier: "parakeet",
+            source: "ios"
+        ))
+
+        let longVoiceText = String(repeating: "w", count: 700)
+        for index in 0..<22 {
+            let timestamp = Date(timeIntervalSince1970: Double(1_000 + index * 10))
+            let isMeeting = index == 21
+            let requestID = isMeeting ? nil : UUID()
+            let session = RecordingSession(
+                requestID: requestID,
+                kind: isMeeting ? .meeting : .quickDictation,
+                title: isMeeting ? "Watch Standup" : "Quick Dictation",
+                createdAt: timestamp,
+                startedAt: timestamp.addingTimeInterval(-30),
+                endedAt: timestamp,
+                phase: .completed,
+                source: isMeeting ? "watch-remote-iphone" : "watch"
+            )
+            try store.saveSession(session)
+            if isMeeting {
+                try store.saveTranscript(Transcript(
+                    sessionID: session.id,
+                    text: "One two three four five",
+                    createdAt: timestamp,
+                    engineIdentifier: "parakeet"
+                ))
+            } else {
+                try store.saveResult(DictationResult(
+                    requestID: requestID!,
+                    sessionID: session.id,
+                    text: index == 20 ? longVoiceText : "Watch note \(index)",
+                    createdAt: timestamp,
+                    engineIdentifier: "parakeet",
+                    source: "watch"
+                ))
+            }
+        }
+
+        let summaries = try store.recentWatchResultSummaries(limit: 20)
+        XCTAssertEqual(summaries.count, 20)
+        XCTAssertTrue(summaries.allSatisfy { SyncOrigin.isWatchSource($0.source) })
+
+        let newestMeeting = try XCTUnwrap(summaries.first)
+        XCTAssertEqual(newestMeeting.kind, .meeting)
+        XCTAssertEqual(newestMeeting.source, "watch-remote-iphone")
+        XCTAssertEqual(newestMeeting.resolvedTitle, "Watch Standup")
+        XCTAssertEqual(newestMeeting.wordCount, 5)
+        XCTAssertEqual(newestMeeting.transcriptPreview, "")
+        XCTAssertEqual(newestMeeting.durationSeconds, 30, accuracy: 0.01)
+
+        let boundedVoiceNote = summaries[1]
+        XCTAssertEqual(boundedVoiceNote.kind, .quickDictation)
+        XCTAssertEqual(boundedVoiceNote.transcriptPreview.count, PersistedWatchHistorySummary.transcriptPreviewLimit)
+    }
+
+    func testWatchStagingDirectoryExcludesBackupAndIsIgnoredByAudioFileAudit() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SharedStore(containerURL: directory)
+        let captureID = UUID()
+
+        let segmentURL = try store.watchStagedSegmentURL(captureID: captureID, index: 0)
+        try Data("fake-aac".utf8).write(to: segmentURL)
+
+        let stagingDir = try store.watchStagingDirectoryURL(captureID: captureID)
+        let values = try stagingDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+
+        let audit = try store.audioFileAudit()
+        XCTAssertEqual(audit.onDisk, 0)
+        XCTAssertEqual(audit.orphaned, 0)
+
+        try store.deleteWatchStagingDirectory(captureID: captureID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDir.path))
+    }
+
+    func testCloudKitSyncRoundTripPreservesWatchLocalSource() throws {
+        let sourceDir = try makeTemporaryDirectory()
+        let destDir = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: sourceDir)
+            try? FileManager.default.removeItem(at: destDir)
+        }
+
+        let sourceStore = SharedStore(containerURL: sourceDir)
+        let destStore = SharedStore(containerURL: destDir)
+
+        let dictationReqID = UUID()
+        try sourceStore.saveResult(DictationResult(
+            requestID: dictationReqID,
+            text: "Synced from watch",
+            createdAt: Date(timeIntervalSince1970: 500),
+            engineIdentifier: "parakeet",
+            source: "watch"
+        ))
+
+        let meetingSession = RecordingSession(
+            kind: .meeting,
+            title: "Watch Meeting",
+            createdAt: Date(timeIntervalSince1970: 600),
+            startedAt: Date(timeIntervalSince1970: 550),
+            endedAt: Date(timeIntervalSince1970: 600),
+            phase: .completed,
+            source: "watch-remote-iphone"
+        )
+        try sourceStore.saveSession(meetingSession)
+        try sourceStore.saveTranscript(Transcript(
+            sessionID: meetingSession.id,
+            text: "Meeting transcript from watch remote mic",
+            createdAt: Date(timeIntervalSince1970: 600),
+            engineIdentifier: "parakeet"
+        ))
+
+        let records = try sourceStore.textRecordsNeedingSync()
+        XCTAssertEqual(records.count, 2)
+        for record in records {
+            XCTAssertEqual(record.source, "ios")
+            XCTAssertTrue(SyncOrigin.isWatchSource(record.localSource))
+            XCTAssertTrue(try destStore.upsertSyncedTextRecord(record))
+        }
+
+        let syncedResult = try XCTUnwrap(try destStore.resultsHistory().first)
+        XCTAssertEqual(syncedResult.source, "watch")
+        XCTAssertEqual(syncedResult.syncOrigin, .thisAppleWatch)
+
+        let syncedMeeting = try XCTUnwrap(try destStore.recordingSessions().first { $0.kind == .meeting })
+        XCTAssertEqual(syncedMeeting.source, "watch-remote-iphone")
+        XCTAssertEqual(syncedMeeting.syncOrigin, .thisAppleWatch)
     }
 }
 

@@ -4,6 +4,7 @@ import SwiftUI
 enum DictationSourceFilter: String, CaseIterable, Identifiable, Equatable {
     case all
     case thisIPhone
+    case thisAppleWatch
     case fromMac
 
     var id: String { rawValue }
@@ -14,6 +15,8 @@ enum DictationSourceFilter: String, CaseIterable, Identifiable, Equatable {
             "All"
         case .thisIPhone:
             "This \(DeviceKind.name)"
+        case .thisAppleWatch:
+            "Watch"
         case .fromMac:
             "From Mac"
         }
@@ -25,6 +28,8 @@ enum DictationSourceFilter: String, CaseIterable, Identifiable, Equatable {
             true
         case .thisIPhone:
             origin == .thisIPhone
+        case .thisAppleWatch:
+            origin == .thisAppleWatch
         case .fromMac:
             origin == .fromMac
         }
@@ -36,6 +41,8 @@ enum DictationSourceFilter: String, CaseIterable, Identifiable, Equatable {
             tint
         case .thisIPhone:
             MuesliTheme.accent
+        case .thisAppleWatch:
+            MuesliTheme.brandBlue
         case .fromMac:
             MuesliTheme.success
         }
@@ -134,6 +141,7 @@ struct VoiceNoteHistoryPresentation: Equatable {
     let sessions: [RecordingSession]
     private let allTimeline: [VoiceNoteTimelineItem]
     private let iPhoneTimeline: [VoiceNoteTimelineItem]
+    private let watchTimeline: [VoiceNoteTimelineItem]
     private let macTimeline: [VoiceNoteTimelineItem]
 
     init(
@@ -154,6 +162,11 @@ struct VoiceNoteHistoryPresentation: Equatable {
             sessions: sessions,
             sourceFilter: .thisIPhone
         ))
+        watchTimeline = VoiceNoteTimelineBuilder.build(from: .init(
+            history: history,
+            sessions: sessions,
+            sourceFilter: .thisAppleWatch
+        ))
         macTimeline = VoiceNoteTimelineBuilder.build(from: .init(
             history: history,
             sessions: sessions,
@@ -167,6 +180,8 @@ struct VoiceNoteHistoryPresentation: Equatable {
             allTimeline
         case .thisIPhone:
             iPhoneTimeline
+        case .thisAppleWatch:
+            watchTimeline
         case .fromMac:
             macTimeline
         }

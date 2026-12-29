@@ -1237,6 +1237,8 @@ private extension SyncOrigin {
         switch self {
         case .thisIPhone:
             "This \(DeviceKind.name)"
+        case .thisAppleWatch:
+            "Apple Watch"
         case .fromMac:
             "From Mac"
         }
@@ -1246,6 +1248,8 @@ private extension SyncOrigin {
         switch self {
         case .thisIPhone:
             "Recorded locally"
+        case .thisAppleWatch:
+            "Recorded on Apple Watch"
         case .fromMac:
             "Synced via iCloud"
         }
@@ -1255,6 +1259,8 @@ private extension SyncOrigin {
         switch self {
         case .thisIPhone:
             DeviceKind.symbol
+        case .thisAppleWatch:
+            "applewatch"
         case .fromMac:
             "macbook"
         }
@@ -1264,6 +1270,8 @@ private extension SyncOrigin {
         switch self {
         case .thisIPhone:
             MuesliTheme.accent
+        case .thisAppleWatch:
+            MuesliTheme.brandBlue
         case .fromMac:
             MuesliTheme.success
         }
@@ -1381,7 +1389,7 @@ private struct DictationHistoryRow: View {
                     Text(result.createdAt, formatter: Self.dateFormatter)
                         .font(MuesliTheme.captionMedium())
                         .foregroundStyle(MuesliTheme.textSecondary)
-                    Text(origin.detail)
+                    Text(originDetail)
                         .font(MuesliTheme.caption())
                         .foregroundStyle(origin.accentColor.opacity(0.9))
                         .lineLimit(1)
@@ -1433,6 +1441,13 @@ private struct DictationHistoryRow: View {
 
     private var origin: SyncOrigin {
         result.syncOrigin
+    }
+
+    private var originDetail: String {
+        if origin == .thisAppleWatch, (result.isWatchRemoteIPhone || session?.isWatchRemoteIPhone == true) {
+            return "Apple Watch · \(DeviceKind.name) mic"
+        }
+        return origin.detail
     }
 
     private static let dateFormatter: DateFormatter = {

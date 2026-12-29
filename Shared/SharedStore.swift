@@ -568,6 +568,81 @@ struct SharedStore: Sendable {
         ).compactMap { UUID(uuidString: $0.lastPathComponent) }
     }
 
+    // MARK: - Apple Watch import persistence & staging
+
+    func watchImportJobs() throws -> [PersistedWatchImportJob] {
+        try database().watchImportJobs()
+    }
+
+    func watchImportJob(captureID: UUID) throws -> PersistedWatchImportJob? {
+        try database().watchImportJob(captureID: captureID)
+    }
+
+    func saveWatchImportJob(_ job: PersistedWatchImportJob) throws {
+        try database().saveWatchImportJob(job)
+    }
+
+    func deleteWatchImportJob(captureID: UUID) throws {
+        try database().deleteWatchImportJob(captureID: captureID)
+    }
+
+    func watchImportSegments(captureID: UUID) throws -> [PersistedWatchImportSegment] {
+        try database().watchImportSegments(captureID: captureID)
+    }
+
+    func saveWatchImportSegment(_ segment: PersistedWatchImportSegment) throws {
+        try database().saveWatchImportSegment(segment)
+    }
+
+    func deleteWatchImportSegments(captureID: UUID) throws {
+        try database().deleteWatchImportSegments(captureID: captureID)
+    }
+
+    func recentWatchResultSummaries(limit: Int = 20) throws -> [PersistedWatchHistorySummary] {
+        try database().recentWatchResultSummaries(limit: limit)
+    }
+
+    func watchStagingDirectoryURL(captureID: UUID) throws -> URL {
+        let root = try recordingsDirectoryURL()
+            .appendingPathComponent("WatchImportStaging", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: root,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        )
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableRoot = root
+        try? mutableRoot.setResourceValues(values)
+
+        let directory = root.appendingPathComponent(captureID.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        )
+        var mutableDirectory = directory
+        try? mutableDirectory.setResourceValues(values)
+        return directory
+    }
+
+    func watchStagedSegmentURL(captureID: UUID, index: Int) throws -> URL {
+        try watchStagingDirectoryURL(captureID: captureID)
+            .appendingPathComponent(String(format: "%06d.m4a", index))
+    }
+
+    func deleteWatchStagingDirectory(captureID: UUID) throws {
+        let directory = try recordingsDirectoryURL()
+            .appendingPathComponent("WatchImportStaging", isDirectory: true)
+            .appendingPathComponent(captureID.uuidString, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        try FileManager.default.removeItem(at: directory)
+    }
+
+    func newWatchAudioFileURL(sessionID: UUID) throws -> URL {
+        try audioFileURL(fileName: "session-\(sessionID.uuidString).m4a")
+    }
+
     @discardableResult
     func exportAudioFileToDocuments(fileName: String) throws -> URL {
         let sourceURL = try audioFileURL(fileName: fileName)
@@ -719,7 +794,7 @@ private enum SharedStoreDatabaseError: Error, LocalizedError {
 
 private struct SharedStoreDatabase {
     private static let databaseFileName = "Muesli.sqlite"
-    private static let schemaVersion = 6
+    private static let schemaVersion = 7
 
     private static let syncMeetingLookupColumns = """
     s.cloud_record_name, s.title, s.created_at, s.started_at, s.ended_at,
@@ -1613,6 +1688,319 @@ private struct SharedStoreDatabase {
                 try bind(key, to: statement, at: 1)
             }
         }
+    }
+
+    func watchImportJobs() throws -> [PersistedWatchImportJob] {
+        try withDatabase { db in
+            try queryRows(
+                """
+                SELECT capture_id, kind, source, state, expected_segment_count, session_id,
+                       manifest_payload, result_payload, failure_reason, updated_at, payload
+                FROM watch_import_jobs
+                ORDER BY updated_at DESC
+                """,
+                db: db,
+                bindValues: { _ in },
+                read: { try decodeWatchImportJob($0) }
+            )
+        }
+    }
+
+    func watchImportJob(captureID: UUID) throws -> PersistedWatchImportJob? {
+        try withDatabase { db in
+            try queryRows(
+                """
+                SELECT capture_id, kind, source, state, expected_segment_count, session_id,
+                       manifest_payload, result_payload, failure_reason, updated_at, payload
+                FROM watch_import_jobs
+                WHERE capture_id = ?
+                LIMIT 1
+                """,
+                db: db,
+                bindValues: { statement in
+                    try bind(captureID.uuidString, to: statement, at: 1)
+                },
+                read: { try decodeWatchImportJob($0) }
+            ).first
+        }
+    }
+
+    func saveWatchImportJob(_ job: PersistedWatchImportJob) throws {
+        try withDatabase { db in
+            try execute(
+                """
+                INSERT INTO watch_import_jobs (
+                    capture_id, kind, source, state, expected_segment_count, session_id,
+                    manifest_payload, result_payload, failure_reason, updated_at, payload
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(capture_id) DO UPDATE SET
+                    kind = excluded.kind,
+                    source = excluded.source,
+                    state = excluded.state,
+                    expected_segment_count = excluded.expected_segment_count,
+                    session_id = excluded.session_id,
+                    manifest_payload = excluded.manifest_payload,
+                    result_payload = excluded.result_payload,
+                    failure_reason = excluded.failure_reason,
+                    updated_at = excluded.updated_at,
+                    payload = excluded.payload
+                """,
+                db: db
+            ) { statement in
+                try bind(job.captureID.uuidString, to: statement, at: 1)
+                try bind(job.kind, to: statement, at: 2)
+                try bind(job.source, to: statement, at: 3)
+                try bind(job.state, to: statement, at: 4)
+                try bind(job.expectedSegmentCount, to: statement, at: 5)
+                try bind(job.sessionID?.uuidString, to: statement, at: 6)
+                try bind(job.manifestPayload, to: statement, at: 7)
+                try bind(job.resultPayload, to: statement, at: 8)
+                try bind(job.failureReason, to: statement, at: 9)
+                try bind(job.updatedAt.timeIntervalSince1970, to: statement, at: 10)
+                try bind(job.payload, to: statement, at: 11)
+            }
+        }
+    }
+
+    func deleteWatchImportJob(captureID: UUID) throws {
+        try withDatabase { db in
+            try execute("DELETE FROM watch_import_jobs WHERE capture_id = ?", db: db) { statement in
+                try bind(captureID.uuidString, to: statement, at: 1)
+            }
+        }
+    }
+
+    func watchImportSegments(captureID: UUID) throws -> [PersistedWatchImportSegment] {
+        try withDatabase { db in
+            try queryRows(
+                """
+                SELECT capture_id, segment_index, file_name, byte_count, sha256_hex,
+                       descriptor_payload, verified_at
+                FROM watch_import_segments
+                WHERE capture_id = ?
+                ORDER BY segment_index ASC
+                """,
+                db: db,
+                bindValues: { statement in
+                    try bind(captureID.uuidString, to: statement, at: 1)
+                },
+                read: { statement in
+                    guard let idString = sqliteColumnString(statement, 0),
+                          let id = UUID(uuidString: idString),
+                          let fileName = sqliteColumnString(statement, 2),
+                          let sha256Hex = sqliteColumnString(statement, 4)
+                    else {
+                        throw SharedStoreDatabaseError.stepFailed("Invalid watch_import_segments row")
+                    }
+                    return PersistedWatchImportSegment(
+                        captureID: id,
+                        segmentIndex: Int(sqlite3_column_int64(statement, 1)),
+                        fileName: fileName,
+                        byteCount: Int(sqlite3_column_int64(statement, 3)),
+                        sha256Hex: sha256Hex,
+                        descriptorPayload: sqliteColumnData(statement, 5) ?? Data(),
+                        verifiedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 6))
+                    )
+                }
+            )
+        }
+    }
+
+    func saveWatchImportSegment(_ segment: PersistedWatchImportSegment) throws {
+        try withDatabase { db in
+            try transaction(db: db) {
+                // Ensure parent row exists when a segment arrives before the first manifest.
+                try execute(
+                    """
+                    INSERT OR IGNORE INTO watch_import_jobs (
+                        capture_id, kind, source, state, updated_at, payload
+                    )
+                    VALUES (?, 'quickDictation', 'watch', 'receiving', ?, ?)
+                    """,
+                    db: db
+                ) { statement in
+                    try bind(segment.captureID.uuidString, to: statement, at: 1)
+                    try bind(segment.verifiedAt.timeIntervalSince1970, to: statement, at: 2)
+                    try bind(Data(), to: statement, at: 3)
+                }
+
+                try execute(
+                    """
+                    INSERT INTO watch_import_segments (
+                        capture_id, segment_index, file_name, byte_count, sha256_hex,
+                        descriptor_payload, verified_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(capture_id, segment_index) DO UPDATE SET
+                        file_name = excluded.file_name,
+                        byte_count = excluded.byte_count,
+                        sha256_hex = excluded.sha256_hex,
+                        descriptor_payload = excluded.descriptor_payload,
+                        verified_at = excluded.verified_at
+                    """,
+                    db: db
+                ) { statement in
+                    try bind(segment.captureID.uuidString, to: statement, at: 1)
+                    try bind(segment.segmentIndex, to: statement, at: 2)
+                    try bind(segment.fileName, to: statement, at: 3)
+                    try bind(segment.byteCount, to: statement, at: 4)
+                    try bind(segment.sha256Hex, to: statement, at: 5)
+                    try bind(segment.descriptorPayload, to: statement, at: 6)
+                    try bind(segment.verifiedAt.timeIntervalSince1970, to: statement, at: 7)
+                }
+            }
+        }
+    }
+
+    func deleteWatchImportSegments(captureID: UUID) throws {
+        try withDatabase { db in
+            try execute("DELETE FROM watch_import_segments WHERE capture_id = ?", db: db) { statement in
+                try bind(captureID.uuidString, to: statement, at: 1)
+            }
+        }
+    }
+
+    func recentWatchResultSummaries(limit: Int = 20) throws -> [PersistedWatchHistorySummary] {
+        guard limit > 0 else { return [] }
+        return try withDatabase { db in
+            var summariesByID: [UUID: PersistedWatchHistorySummary] = [:]
+
+            let sessionRows = try queryRows(
+                """
+                SELECT s.payload, s.cloud_record_name, s.updated_at,
+                       t.text, t.updated_at,
+                       r.text, r.updated_at
+                FROM recording_sessions s
+                LEFT JOIN transcripts t ON t.session_id = s.id AND t.deleted_at IS NULL
+                LEFT JOIN result_history r ON r.session_id = s.id AND r.deleted_at IS NULL
+                WHERE s.deleted_at IS NULL
+                  AND s.phase IN ('completed', 'failed')
+                ORDER BY s.updated_at DESC
+                """,
+                db: db,
+                bindValues: { _ in }
+            ) { statement -> PersistedWatchHistorySummary? in
+                guard let payload = sqliteColumnData(statement, 0),
+                      var session = try? decoder.decode(RecordingSession.self, from: payload)
+                else { return nil }
+                session.cloudRecordName = sqliteColumnString(statement, 1)
+                guard SyncOrigin.isWatchSource(session.source),
+                      let normalizedSource = session.source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                else { return nil }
+
+                let sessionUpdatedAt = sqlite3_column_double(statement, 2)
+                let transcriptText = sqliteColumnString(statement, 3)
+                let transcriptUpdatedAt = sqlite3_column_type(statement, 4) != SQLITE_NULL
+                    ? sqlite3_column_double(statement, 4) : 0
+                let resultText = sqliteColumnString(statement, 5)
+                let resultUpdatedAt = sqlite3_column_type(statement, 6) != SQLITE_NULL
+                    ? sqlite3_column_double(statement, 6) : 0
+
+                let resolvedText = [resultText, transcriptText]
+                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first { !$0.isEmpty } ?? ""
+                let durationSeconds: Double
+                if let startedAt = session.startedAt, let endedAt = session.endedAt {
+                    durationSeconds = max(endedAt.timeIntervalSince(startedAt), 0)
+                } else {
+                    durationSeconds = 0
+                }
+                let trimmedTitle = session.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let resolvedTitle = trimmedTitle.isEmpty ? session.kind.title : trimmedTitle
+                let updatedTimestamp = max(sessionUpdatedAt, transcriptUpdatedAt, resultUpdatedAt, session.createdAt.timeIntervalSince1970)
+
+                return PersistedWatchHistorySummary(
+                    captureID: session.id,
+                    kind: session.kind,
+                    source: normalizedSource,
+                    isCompleted: session.phase == .completed,
+                    resolvedTitle: resolvedTitle,
+                    durationSeconds: durationSeconds,
+                    wordCount: Self.wordCount(resolvedText),
+                    transcriptPreview: PersistedWatchHistorySummary.boundedPreview(resolvedText, kind: session.kind),
+                    failureReason: session.phase == .failed ? session.errorMessage : nil,
+                    updatedAt: Date(timeIntervalSince1970: updatedTimestamp)
+                )
+            }
+
+            for summary in sessionRows.compactMap({ $0 }) {
+                if let existing = summariesByID[summary.captureID], existing.updatedAt >= summary.updatedAt {
+                    continue
+                }
+                summariesByID[summary.captureID] = summary
+            }
+
+            // Include terminal Watch import jobs that failed before creating a RecordingSession.
+            let terminalJobs = try queryRows(
+                """
+                SELECT capture_id, kind, source, state, expected_segment_count, session_id,
+                       manifest_payload, result_payload, failure_reason, updated_at, payload
+                FROM watch_import_jobs
+                WHERE state IN ('completed', 'failed')
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                db: db,
+                bindValues: { statement in
+                    try bind(limit * 2, to: statement, at: 1)
+                },
+                read: { try decodeWatchImportJob($0) }
+            )
+            for job in terminalJobs {
+                let lookupID = job.sessionID ?? job.captureID
+                guard summariesByID[job.captureID] == nil, summariesByID[lookupID] == nil else {
+                    continue
+                }
+                let kind = RecordingSessionKind(rawValue: job.kind) ?? .quickDictation
+                let source = SyncOrigin.isWatchSource(job.source) ? job.source.lowercased() : "watch"
+                summariesByID[job.captureID] = PersistedWatchHistorySummary(
+                    captureID: job.captureID,
+                    kind: kind,
+                    source: source,
+                    isCompleted: job.state == "completed",
+                    resolvedTitle: kind.title,
+                    durationSeconds: 0,
+                    wordCount: 0,
+                    transcriptPreview: "",
+                    failureReason: job.state == "failed" ? job.failureReason : nil,
+                    updatedAt: job.updatedAt
+                )
+            }
+
+            return summariesByID.values
+                .sorted { $0.updatedAt > $1.updatedAt }
+                .prefix(limit)
+                .map { $0 }
+        }
+    }
+
+    private func decodeWatchImportJob(_ statement: OpaquePointer) throws -> PersistedWatchImportJob {
+        guard let idString = sqliteColumnString(statement, 0),
+              let captureID = UUID(uuidString: idString),
+              let kind = sqliteColumnString(statement, 1),
+              let source = sqliteColumnString(statement, 2),
+              let state = sqliteColumnString(statement, 3)
+        else {
+            throw SharedStoreDatabaseError.stepFailed("Invalid watch_import_jobs row")
+        }
+        let expectedCount: Int? = sqlite3_column_type(statement, 4) != SQLITE_NULL
+            ? Int(sqlite3_column_int64(statement, 4))
+            : nil
+        let sessionID = sqliteColumnString(statement, 5).flatMap(UUID.init(uuidString:))
+        return PersistedWatchImportJob(
+            captureID: captureID,
+            kind: kind,
+            source: source,
+            state: state,
+            expectedSegmentCount: expectedCount,
+            sessionID: sessionID,
+            manifestPayload: sqliteColumnData(statement, 6),
+            resultPayload: sqliteColumnData(statement, 7),
+            failureReason: sqliteColumnString(statement, 8),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 9)),
+            payload: sqliteColumnData(statement, 10) ?? Data()
+        )
     }
 
     @discardableResult
@@ -2659,7 +3047,11 @@ private struct SharedStoreDatabase {
             text: record.text,
             createdAt: record.createdAt,
             engineIdentifier: record.engineIdentifier ?? "icloud",
-            source: record.source
+            source: Self.resolvedSyncedSource(
+                source: record.source,
+                localSource: record.localSource,
+                fallback: nil
+            )
         )
         try execute(
             """
@@ -2792,7 +3184,11 @@ private struct SharedStoreDatabase {
 
         let sessionID = existingSession?.id.flatMap(UUID.init(uuidString:)) ?? UUID(uuidString: record.id) ?? UUID()
         let transcriptID = UUID()
-        let importedSource = Self.syncSource(record.source, fallback: "macos")
+        let importedSource = Self.resolvedSyncedSource(
+            source: record.source,
+            localSource: record.localSource,
+            fallback: "macos"
+        ) ?? "macos"
         let session = RecordingSession(
             id: sessionID,
             requestID: nil,
@@ -3102,6 +3498,18 @@ private struct SharedStoreDatabase {
         }
     }
 
+    private func bind(_ value: Int?, to statement: OpaquePointer, at index: Int32) throws {
+        let result: Int32
+        if let value {
+            result = sqlite3_bind_int64(statement, index, sqlite3_int64(value))
+        } else {
+            result = sqlite3_bind_null(statement, index)
+        }
+        guard result == SQLITE_OK else {
+            throw SharedStoreDatabaseError.bindFailed("optional integer at index \(index)")
+        }
+    }
+
     private func bind(_ value: Double, to statement: OpaquePointer, at index: Int32) throws {
         guard sqlite3_bind_double(statement, index, value) == SQLITE_OK else {
             throw SharedStoreDatabaseError.bindFailed("double at index \(index)")
@@ -3260,6 +3668,23 @@ private struct SharedStoreDatabase {
         return normalized
     }
 
+    private static func resolvedSyncedSource(
+        source: String?,
+        localSource: String?,
+        fallback: String?
+    ) -> String? {
+        if SyncOrigin.isWatchSource(localSource) {
+            return localSource?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        if let source, !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return source
+        }
+        if let localSource, !localSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return localSource
+        }
+        return fallback
+    }
+
     private static func syncPlatformSource(_ source: String?, fallback: String = "ios") -> String {
         guard let normalized = source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !normalized.isEmpty else {
@@ -3267,7 +3692,7 @@ private struct SharedStoreDatabase {
         }
 
         switch normalized {
-        case "ios", "iphone", "app", "keyboard":
+        case "ios", "iphone", "app", "keyboard", "watch", "watch-remote-iphone":
             return "ios"
         case "macos", "mac", "dictation", "cua", "meeting", "audio_import":
             return "macos"
@@ -3403,6 +3828,34 @@ private struct SharedStoreDatabase {
     );
     CREATE INDEX IF NOT EXISTS idx_settings_sync_items_dirty
         ON settings_sync_items(sync_dirty, updated_at);
+
+    CREATE TABLE IF NOT EXISTS watch_import_jobs (
+        capture_id TEXT PRIMARY KEY NOT NULL,
+        kind TEXT NOT NULL,
+        source TEXT NOT NULL,
+        state TEXT NOT NULL,
+        expected_segment_count INTEGER,
+        session_id TEXT,
+        manifest_payload BLOB,
+        result_payload BLOB,
+        failure_reason TEXT,
+        updated_at REAL NOT NULL,
+        payload BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_watch_import_jobs_state_updated
+        ON watch_import_jobs(state, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS watch_import_segments (
+        capture_id TEXT NOT NULL,
+        segment_index INTEGER NOT NULL,
+        file_name TEXT NOT NULL,
+        byte_count INTEGER NOT NULL,
+        sha256_hex TEXT NOT NULL,
+        descriptor_payload BLOB NOT NULL,
+        verified_at REAL NOT NULL,
+        PRIMARY KEY (capture_id, segment_index),
+        FOREIGN KEY (capture_id) REFERENCES watch_import_jobs(capture_id) ON DELETE CASCADE
+    );
     """
 }
 

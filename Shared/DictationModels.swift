@@ -127,6 +127,7 @@ struct SyncTextRecord: Codable, Sendable, Equatable, Identifiable {
 
 enum SyncOrigin: Sendable, Equatable {
     case thisIPhone
+    case thisAppleWatch
     case fromMac
 
     static func classify(
@@ -140,6 +141,9 @@ enum SyncOrigin: Sendable, Equatable {
         }
 
         if let source = normalized(source) {
+            if isWatchSource(source) {
+                return .thisAppleWatch
+            }
             return isLocalSource(source) ? .thisIPhone : .fromMac
         }
 
@@ -148,6 +152,11 @@ enum SyncOrigin: Sendable, Equatable {
         }
 
         return .thisIPhone
+    }
+
+    static func isWatchSource(_ value: String?) -> Bool {
+        guard let source = normalized(value) else { return false }
+        return source == "watch" || source == "watch-remote-iphone"
     }
 
     private static func normalized(_ value: String?) -> String? {
@@ -420,6 +429,10 @@ struct DictationResult: Codable, Sendable, Equatable, Identifiable {
     var syncOrigin: SyncOrigin {
         SyncOrigin.classify(source: source, engineIdentifier: engineIdentifier)
     }
+
+    var isWatchRemoteIPhone: Bool {
+        source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "watch-remote-iphone"
+    }
 }
 
 struct RecordingSession: Codable, Sendable, Equatable, Identifiable {
@@ -567,6 +580,10 @@ struct RecordingSession: Codable, Sendable, Equatable, Identifiable {
             engineIdentifier: engineIdentifier,
             cloudRecordName: cloudRecordName
         )
+    }
+
+    var isWatchRemoteIPhone: Bool {
+        source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "watch-remote-iphone"
     }
 
     enum CodingKeys: String, CodingKey {
@@ -962,5 +979,104 @@ enum AudioImportDestination: Hashable {
             phase: .transcriptionQueued, audioFileName: audioFileName,
             keepsAudioRecording: true, source: "app",
             hasDurableAudioCheckpoint: true, protectedAudioUntilTranscriptCompletes: true)
+    }
+}
+
+/// Durable SQLite representation of a Watch-originated import job (`watch_import_jobs`).
+/// Kept free of `WatchShared` so app extensions sharing `Shared/` do not link watch contracts.
+struct PersistedWatchImportJob: Codable, Sendable, Equatable, Identifiable {
+    let captureID: UUID
+    var kind: String
+    var source: String
+    var state: String
+    var expectedSegmentCount: Int?
+    var sessionID: UUID?
+    var manifestPayload: Data?
+    var resultPayload: Data?
+    var failureReason: String?
+    var updatedAt: Date
+    var payload: Data
+
+    var id: UUID { captureID }
+
+    init(
+        captureID: UUID,
+        kind: String,
+        source: String,
+        state: String,
+        expectedSegmentCount: Int? = nil,
+        sessionID: UUID? = nil,
+        manifestPayload: Data? = nil,
+        resultPayload: Data? = nil,
+        failureReason: String? = nil,
+        updatedAt: Date = .now,
+        payload: Data = Data()
+    ) {
+        self.captureID = captureID
+        self.kind = kind
+        self.source = source
+        self.state = state
+        self.expectedSegmentCount = expectedSegmentCount
+        self.sessionID = sessionID
+        self.manifestPayload = manifestPayload
+        self.resultPayload = resultPayload
+        self.failureReason = failureReason
+        self.updatedAt = updatedAt
+        self.payload = payload
+    }
+}
+
+/// Durable SQLite representation of a verified staged Watch audio segment (`watch_import_segments`).
+struct PersistedWatchImportSegment: Codable, Sendable, Equatable {
+    let captureID: UUID
+    let segmentIndex: Int
+    var fileName: String
+    var byteCount: Int
+    var sha256Hex: String
+    var descriptorPayload: Data
+    var verifiedAt: Date
+
+    init(
+        captureID: UUID,
+        segmentIndex: Int,
+        fileName: String,
+        byteCount: Int,
+        sha256Hex: String,
+        descriptorPayload: Data,
+        verifiedAt: Date = .now
+    ) {
+        self.captureID = captureID
+        self.segmentIndex = segmentIndex
+        self.fileName = fileName
+        self.byteCount = byteCount
+        self.sha256Hex = sha256Hex
+        self.descriptorPayload = descriptorPayload
+        self.verifiedAt = verifiedAt
+    }
+}
+
+/// Compact summary of a Watch-originated capture stored on iPhone, ready to map
+/// into `WatchResultSummary` (bounded to the 20 most recent Watch-originated items).
+struct PersistedWatchHistorySummary: Codable, Sendable, Equatable, Identifiable {
+    static let transcriptPreviewLimit = 600
+
+    let captureID: UUID
+    let kind: RecordingSessionKind
+    let source: String
+    let isCompleted: Bool
+    let resolvedTitle: String
+    let durationSeconds: Double
+    let wordCount: Int
+    let transcriptPreview: String
+    let failureReason: String?
+    let updatedAt: Date
+
+    var id: UUID { captureID }
+
+    static func boundedPreview(_ text: String, kind: RecordingSessionKind) -> String {
+        guard kind != .meeting else { return "" }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > transcriptPreviewLimit else { return trimmed }
+        return String(trimmed.prefix(transcriptPreviewLimit))
     }
 }

@@ -32,6 +32,7 @@ struct InsightsSnapshot {
     let longestStreak: Int
     let daily: [Day]
     let iphoneWords: Int
+    let watchWords: Int
     let macWords: Int
 
     init(history: [DictationResult], sessions: [RecordingSession], range: InsightsRange,
@@ -49,7 +50,7 @@ struct InsightsSnapshot {
         }
         let completedMeetings = byID.values.filter { $0.kind == .meeting && $0.phase == .completed && $0.createdAt <= now }
         var days: [Date: Day] = [:]
-        var words = 0, notes = 0, timedWords = 0, timedNotes = 0, iphoneWords = 0, macWords = 0
+        var words = 0, notes = 0, timedWords = 0, timedNotes = 0, iphoneWords = 0, watchWords = 0, macWords = 0
         var seconds = 0.0
         var activity = Set<Date>()
         for result in results {
@@ -59,7 +60,14 @@ struct InsightsSnapshot {
             let count = result.text.split(whereSeparator: { $0.isWhitespace }).count
             words += count
             notes += 1
-            if result.syncOrigin == .fromMac { macWords += count } else { iphoneWords += count }
+            switch result.syncOrigin {
+            case .thisIPhone:
+                iphoneWords += count
+            case .thisAppleWatch:
+                watchWords += count
+            case .fromMac:
+                macWords += count
+            }
             days[day, default: Day(date: day)].words += count
             if let id = result.sessionID, let session = byID[id], session.phase == .completed,
                let started = session.startedAt, let ended = session.endedAt {
@@ -101,6 +109,7 @@ struct InsightsSnapshot {
         self.longestStreak = longest
         self.daily = days.values.sorted { $0.date < $1.date }
         self.iphoneWords = iphoneWords
+        self.watchWords = watchWords
         self.macWords = macWords
     }
 }

@@ -244,7 +244,7 @@ extension DictationCoordinator {
 
         let merged = try await transcribeWatchOrderedSegments(segmentURLs: segmentURLs)
         let postProcessed = postProcessTranscript(merged.text)
-        let cleaned = await cleanUpTranscript(postProcessed, fromKeyboard: false)
+        let cleaned = await cleanUpWatchVoiceNoteTranscript(postProcessed)
 
         let engineID = watchSegmentTranscriberOverride == nil ? engine.identifier : "watch-test-engine"
         let transcript = Transcript(
@@ -849,5 +849,39 @@ extension DictationCoordinator {
 
     private static func watchWordCount(_ text: String) -> Int {
         text.split(whereSeparator: \.isWhitespace).count
+    }
+
+    /// Reuses the existing armed standby mic session for non-keyboard callers (such as
+    /// background `watch-remote-iphone` captures) so `keyboardMicActivity` and
+    /// `keyboardSessionState` are not rotated or switched into keyboard handoff mode.
+    static func resolvePersistentMicSessionID(
+        usesPersistentKeyboardSession: Bool,
+        deliversToKeyboard: Bool,
+        existingMicSessionID: UUID?,
+        beginNew: () -> UUID
+    ) -> UUID? {
+        guard usesPersistentKeyboardSession else { return nil }
+        if !deliversToKeyboard, let existingMicSessionID {
+            return existingMicSessionID
+        }
+        return beginNew()
+    }
+
+    /// Runs voice-note cleanup for Watch imports without leaving `statusText` stuck on
+    /// `"Cleaning up"` after cleanup finishes.
+    func cleanUpWatchVoiceNoteTranscript(
+        _ text: String,
+        cleaner: ((String) async -> String)? = nil
+    ) async -> String {
+        let priorStatusText = statusText
+        defer {
+            if statusText == "Cleaning up" {
+                statusText = priorStatusText
+            }
+        }
+        if let cleaner {
+            return await cleaner(text)
+        }
+        return await cleanUpTranscript(text, fromKeyboard: false)
     }
 }

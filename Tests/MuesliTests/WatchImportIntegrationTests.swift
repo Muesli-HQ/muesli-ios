@@ -437,6 +437,67 @@ final class WatchImportIntegrationTests: XCTestCase {
         XCTAssertEqual(relaunchedRuntime.job(captureID: captureID)?.allExpectedSegmentsVerified, true)
     }
 
+    func testBackgroundWatchRemoteCaptureReusesArmedMicSessionWithoutKeyboardHandoff() {
+        let existingID = UUID()
+        var beginNewCount = 0
+
+        // Watch remote iPhone capture reusing an already-armed standby session keeps the
+        // existing mic session ID and never rotates it or triggers keyboard handoff.
+        let watchMicID = DictationCoordinator.resolvePersistentMicSessionID(
+            usesPersistentKeyboardSession: true,
+            deliversToKeyboard: false,
+            existingMicSessionID: existingID,
+            beginNew: {
+                beginNewCount += 1
+                return UUID()
+            }
+        )
+        XCTAssertEqual(watchMicID, existingID)
+        XCTAssertEqual(beginNewCount, 0)
+
+        // Keyboard-initiated capture still allocates a fresh mic session when requested.
+        let keyboardMicID = DictationCoordinator.resolvePersistentMicSessionID(
+            usesPersistentKeyboardSession: true,
+            deliversToKeyboard: true,
+            existingMicSessionID: existingID,
+            beginNew: {
+                beginNewCount += 1
+                return UUID()
+            }
+        )
+        XCTAssertNotEqual(keyboardMicID, existingID)
+        XCTAssertEqual(beginNewCount, 1)
+
+        // Verify an armed keyboard session stays out of handoff when Watch capture runs.
+        var state = KeyboardSessionState()
+        state = KeyboardSessionReducer.reduce(state, event: .startSucceeded)
+        XCTAssertTrue(state.isArmed)
+        XCTAssertFalse(state.isKeyboardHandoffActive)
+    }
+
+    func testWatchVoiceNoteCleanupRestoresStatusTextWhenDone() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.statusText = "Ready"
+
+        let cleaned = await coordinator.cleanUpWatchVoiceNoteTranscript("raw watch note") { text in
+            coordinator.statusText = "Cleaning up"
+            return text.capitalized
+        }
+
+        XCTAssertEqual(cleaned, "Raw Watch Note")
+        XCTAssertEqual(coordinator.statusText, "Ready")
+    }
+
     // MARK: - Helpers
 
     private func deliverSingleSegmentCapture(

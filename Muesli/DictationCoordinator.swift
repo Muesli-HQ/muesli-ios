@@ -5214,7 +5214,12 @@ final class DictationCoordinator {
         let usesPersistentKeyboardSession = (source == "keyboard" && MuesliPreferences.keyboardSessionModeEnabled)
             || (deliversToKeyboard && isKeyboardSessionArmed)
             || (source == "watch-remote-iphone" && isKeyboardHotMicEngineReady)
-        let micSessionID = usesPersistentKeyboardSession ? beginKeyboardMicSession() : nil
+        let micSessionID = Self.resolvePersistentMicSessionID(
+            usesPersistentKeyboardSession: usesPersistentKeyboardSession,
+            deliversToKeyboard: deliversToKeyboard,
+            existingMicSessionID: keyboardMicSession.id,
+            beginNew: { beginKeyboardMicSession() }
+        )
         setUsesPersistentKeyboardSession(usesPersistentKeyboardSession, for: request.id)
         liveDictationTranscript = ""
         realtimeDictationCommittedText = ""
@@ -5299,7 +5304,9 @@ final class DictationCoordinator {
                                 keyboardSessionKeeper.stop(deactivateSession: !hasMeetingRecordingInProgress)
                                 throw CancellationError()
                             }
-                            transitionKeyboardSession(.startSucceeded)
+                            if deliversToKeyboard || !isKeyboardSessionArmed {
+                                transitionKeyboardSession(.startSucceeded)
+                            }
                             let checkpointDirectory: URL?
                             if longModeThreshold != nil {
                                 checkpointDirectory = try await voiceNoteCheckpointStore.prepare(
@@ -5315,7 +5322,9 @@ final class DictationCoordinator {
                                 outputURL: audioURL,
                                 checkpointDirectory: checkpointDirectory
                             )
-                            transitionKeyboardSession(.recordingStarted(request.id))
+                            if deliversToKeyboard {
+                                transitionKeyboardSession(.recordingStarted(request.id))
+                            }
                         } else if selectedTranscriptionModel.supportsRealtimeStreaming || longModeThreshold != nil {
                             try await startCheckpointingDictationRecorder(
                                 audioURL: audioURL,
@@ -5448,7 +5457,9 @@ final class DictationCoordinator {
                     if usesPersistentKeyboardSession {
                         keyboardSessionKeeper.cancelSegment()
                     }
-                    transitionKeyboardSession(.requestFinished)
+                    if deliversToKeyboard {
+                        transitionKeyboardSession(.requestFinished)
+                    }
                     resumeKeyboardSessionKeeperIfNeeded()
                     AppTelemetry.failure(
                         "dictation_failed",
@@ -6089,14 +6100,18 @@ final class DictationCoordinator {
                 activeSession = nil
                 try? store.clearPendingRequest(matching: request.id)
                 try? store.clearPendingCommand(matching: request.id)
-                saveKeyboardRuntimeStatus(
-                    isActive: isKeyboardHandoffActive || usesPersistentKeyboardSession || canStartKeyboardRequestsInBackground,
-                    activeRequestID: nil,
-                    phase: .failed,
-                    message: error.localizedDescription,
-                    supportsBackgroundStart: canStartKeyboardRequestsInBackground
-                )
-                transitionKeyboardSession(.requestFinished)
+                if startedFromKeyboard || failedVoiceNoteSession?.isWatchRemoteIPhone != true {
+                    saveKeyboardRuntimeStatus(
+                        isActive: isKeyboardHandoffActive || usesPersistentKeyboardSession || canStartKeyboardRequestsInBackground,
+                        activeRequestID: nil,
+                        phase: .failed,
+                        message: error.localizedDescription,
+                        supportsBackgroundStart: canStartKeyboardRequestsInBackground
+                    )
+                }
+                if startedFromKeyboard {
+                    transitionKeyboardSession(.requestFinished)
+                }
                 resumeKeyboardSessionKeeperIfNeeded()
                 publishKeyboardSessionReadyIfAvailable()
                 clearPersistentKeyboardSessionRoute(for: request.id)

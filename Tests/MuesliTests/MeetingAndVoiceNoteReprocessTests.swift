@@ -563,6 +563,25 @@ final class MeetingAndVoiceNoteReprocessTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: wavURL.path))
     }
 
+    func testActiveRetranscriptionBlocksModelRemovalImportsAndNewCaptures() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let coordinator = DictationCoordinator(store: store, watchRuntime: makeNoopWatchRuntime(store: store))
+        coordinator.modelPreparation = ModelPreparationState(phase: .ready, progress: 1, status: "Ready", detail: "")
+
+        let activeID = UUID()
+        coordinator.retranscribingSessionIDs.insert(activeID)
+        defer { coordinator.retranscribingSessionIDs.remove(activeID) }
+
+        XCTAssertFalse(coordinator.canRemoveInactiveModels)
+        XCTAssertFalse(coordinator.canSelectTranscriptionModelsFromKeyboard)
+        XCTAssertFalse(coordinator.canAcceptWatchImport)
+        XCTAssertFalse(coordinator.canRetrySavedVoiceNote)
+        XCTAssertNil(coordinator.startMeetingRecording(title: "Blocked Meeting"))
+    }
+
     // MARK: - Helpers
 
     private func makeNoopWatchRuntime(store: Muesli.SharedStore) -> WatchSessionRuntime {

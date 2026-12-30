@@ -46,7 +46,6 @@ struct NotepadView: View {
     @State private var isDiscarding = false
     @State private var isDiscardConfirmationPresented = false
     @State private var isDeleteAudioConfirmationPresented = false
-    @State private var isRetranscribeConfirmationPresented = false
 
     private var session: RecordingSession? {
         coordinator.presentedLongVoiceNoteSession?.id == sessionID

@@ -295,6 +295,7 @@ final class DictationCoordinator {
             && pendingNotepadTranscriptions.isEmpty
             && activeRequest == nil
             && activeWatchImportCaptureID == nil
+            && retranscribingSessionIDs.isEmpty
             && statusText != "Transcribing"
     }
     var isSelectedModelDownloadSuppressed: Bool {
@@ -4497,6 +4498,7 @@ final class DictationCoordinator {
             && !keyboardSessionState.isWorkflowActive
             && activeRequest == nil
             && activeWatchImportCaptureID == nil
+            && retranscribingSessionIDs.isEmpty
             && statusText != "Transcribing"
             && !isRemovingTranscriptionModel
     }
@@ -5230,6 +5232,7 @@ final class DictationCoordinator {
               !hasMeetingRecordingInProgress,
               !voiceNoteLifecycleState.isWorkActive,
               activeWatchImportCaptureID == nil,
+              retranscribingSessionIDs.isEmpty,
               statusText != "Transcribing",
               !isRemovingTranscriptionModel
         else {
@@ -6221,6 +6224,7 @@ final class DictationCoordinator {
               !voiceNoteLifecycleState.isWorkActive,
               activeRequest == nil,
               activeWatchImportCaptureID == nil,
+              retranscribingSessionIDs.isEmpty,
               statusText != "Transcribing",
               !isRemovingTranscriptionModel
         else { return nil }
@@ -7101,6 +7105,7 @@ final class DictationCoordinator {
     private func startMeetingTranscription(_ queuedSession: RecordingSession, useStreamingChunks: Bool) {
         guard isTranscriptionModelReady, !voiceNoteLifecycleState.isWorkActive,
               activeRequest == nil, activeWatchImportCaptureID == nil,
+              retranscribingSessionIDs.isEmpty,
               statusText != "Transcribing", !recordingStartupInProgress else { return }
         guard !isRecording,
               !hasMeetingRecordingInProgress,

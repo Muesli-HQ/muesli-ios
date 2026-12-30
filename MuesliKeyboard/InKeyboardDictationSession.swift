@@ -182,7 +182,10 @@ protocol InKeyboardModelTranscribing: AnyObject {
     /// Starts a native live streaming session. Returns true if streaming started.
     func startStreamingSession(onPartial: @escaping @MainActor (String) -> Void) -> Bool
     /// Pushes 16 kHz mono Float32 samples into the active live streaming session.
-    func appendStreamingSamples(_ samples: [Float])
+    /// Returns `false` when the streaming queue has reached its soft limit and
+    /// capture should stop cleanly before any audio would be discarded.
+    @discardableResult
+    func appendStreamingSamples(_ samples: [Float]) -> Bool
     /// Finalizes the active live streaming session and returns the final transcript.
     func finishStreamingSession() async throws -> InKeyboardModelTranscript
     /// Discards any active live streaming session without producing a transcript.
@@ -194,7 +197,8 @@ extension InKeyboardModelTranscribing {
     var maximumAudioSeconds: Double { KeyboardSpeechModel.maximumDurationSeconds }
     func hasRoomToTranscribe(seconds: Double) -> Bool { true }
     func startStreamingSession(onPartial: @escaping @MainActor (String) -> Void) -> Bool { false }
-    func appendStreamingSamples(_ samples: [Float]) {}
+    @discardableResult
+    func appendStreamingSamples(_ samples: [Float]) -> Bool { true }
     func finishStreamingSession() async throws -> InKeyboardModelTranscript { throw CancellationError() }
     func cancelStreamingSession() {}
 }
@@ -385,6 +389,7 @@ final class InKeyboardDictationSession: InKeyboardDictating {
         handlers?.onLevel(Double(min(max(rms * 8, 0), 1)))
         let frames = AVAudioFrameCount(data.count / MemoryLayout<Int16>.size)
         if frames > 0, isModelStreamingActive, let model {
+            guard !modelSamplesReachedLimit else { return }
             let floats: [Float] = data.withUnsafeBytes { raw in
                 let int16Buffer = raw.bindMemory(to: Int16.self)
                 var out: [Float] = []
@@ -395,7 +400,11 @@ final class InKeyboardDictationSession: InKeyboardDictating {
                 }
                 return out
             }
-            model.appendStreamingSamples(floats)
+            if !model.appendStreamingSamples(floats) {
+                modelSamplesReachedLimit = true
+                KeyboardDiagnosticsLog.record("inline.reachedModelLimit")
+                handlers?.onReachedLimit()
+            }
             return
         }
         if frames > 0, modelSamples != nil, !modelSamplesOverflowed, !modelSamplesReachedLimit {
@@ -415,12 +424,7 @@ final class InKeyboardDictationSession: InKeyboardDictating {
                     // used. Dropping the buffer (nil) also lets Speech's final
                     // result complete the dictation without the timeout.
                     modelSamplesOverflowed = true
-                    if isModelStreamingActive {
-            model?.cancelStreamingSession()
-            isModelStreamingActive = false
-        }
-        latestStreamingPartial = ""
-        modelSamples = nil
+                    modelSamples = nil
                 }
             } else {
                 data.withUnsafeBytes { raw in

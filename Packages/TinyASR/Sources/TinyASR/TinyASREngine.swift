@@ -208,8 +208,11 @@ public final class TinyASRRuntime: @unchecked Sendable {
         }
 
         // tinylid only inspects up to the first 30 s of speech; cap input to 60 s of raw audio.
+        // Order spelling variants so the user's preferred script/orthography comes first
+        // within each spoken-language group (tinylid_detect returns the first listed variant).
         let sampleCount = min(samples.count, Self.sampleRate * 60)
-        let candidateList = allowed.joined(separator: ",")
+        let ordered = Self.orderedCandidates(allowed, preferredLocales: Locale.preferredLanguages)
+        let candidateList = ordered.joined(separator: ",")
         var langOut = [CChar](repeating: 0, count: 64)
         var probability: Float = 0
 
@@ -359,6 +362,42 @@ public final class TinyASRRuntime: @unchecked Sendable {
 
     public static func distinctSpokenLanguageKeys(in codes: [String]) -> Set<String> {
         Set(codes.map { spokenLanguageKey(of: $0) })
+    }
+
+    /// Reorders `candidates` so that within each spoken-language group (e.g. `no-Bokmål` /
+    /// `no-Nynorsk`, `sr` / `sr_latn`, `hi` / `hi-Deva`), the variant matching `preferredLocales`
+    /// appears first. Per `tinylid.h`, `tinylid_detect` always returns the first listed spelling
+    /// variant for a detected spoken language.
+    public static func orderedCandidates(
+        _ candidates: [String],
+        preferredLocales: [String] = Locale.preferredLanguages
+    ) -> [String] {
+        guard candidates.count > 1 else { return candidates }
+        var groupOrder: [String] = []
+        var groups: [String: [String]] = [:]
+        for code in candidates {
+            let key = spokenLanguageKey(of: code)
+            if groups[key] == nil {
+                groupOrder.append(key)
+                groups[key] = []
+            }
+            groups[key]?.append(code)
+        }
+
+        var result: [String] = []
+        result.reserveCapacity(candidates.count)
+        for key in groupOrder {
+            guard var variants = groups[key] else { continue }
+            if variants.count > 1 {
+                let preferred = preferredLanguage(from: variants, preferredLocales: preferredLocales)
+                if let index = variants.firstIndex(of: preferred), index > 0 {
+                    variants.remove(at: index)
+                    variants.insert(preferred, at: 0)
+                }
+            }
+            result.append(contentsOf: variants)
+        }
+        return result
     }
 
     fileprivate static func extractCString(_ buffer: [CChar]) -> String {

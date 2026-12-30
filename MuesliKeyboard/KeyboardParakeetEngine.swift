@@ -242,9 +242,10 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
         return started
     }
 
-    func appendStreamingSamples(_ samples: [Float]) {
-        guard case .ready(.tinyASR(let tinyASR), _) = state else { return }
-        tinyASR.appendStreamingSamples(samples)
+    @discardableResult
+    func appendStreamingSamples(_ samples: [Float]) -> Bool {
+        guard case .ready(.tinyASR(let tinyASR), _) = state else { return true }
+        return tinyASR.appendStreamingSamples(samples)
     }
 
     func finishStreamingSession() async throws -> InKeyboardModelTranscript {
@@ -499,8 +500,10 @@ actor KeyboardWhisper {
 /// Runs TinyASR (INT4 CPU SIMD) inside the keyboard extension, supporting both
 /// live streaming with full-context re-decoding and buffered file transcription.
 private final class KeyboardTinyASR: @unchecked Sendable {
-    /// Bounds queued audio to at most 10 s (~640 KB) so a slow device cannot accumulate
-    /// an unbounded backlog of `queue.async` audio buffers inside the keyboard process.
+    /// Signals capture to stop cleanly once queued audio reaches 8 s (~512 KB),
+    /// while a 10 s hard ceiling (~640 KB) absorbs the brief tail during mic stop
+    /// so no speech is silently discarded and memory stays strictly bounded.
+    private static let softPendingLimitSamples = TinyASRRuntime.sampleRate * 8
     private static let maxPendingSamples = TinyASRRuntime.sampleRate * 10
 
     private let runtime: TinyASRRuntime
@@ -545,40 +548,46 @@ private final class KeyboardTinyASR: @unchecked Sendable {
         return true
     }
 
-    func appendStreamingSamples(_ samples: [Float]) {
-        guard !samples.isEmpty else { return }
-        let work: (shouldSchedule: Bool, generation: UInt64, session: TinyASRStreamingSession, hitCap: Bool)? = lock.withLock {
+    /// Returns `false` once queued audio crosses the soft limit so the session
+    /// stops capture cleanly before the hard ceiling is reached.
+    @discardableResult
+    func appendStreamingSamples(_ samples: [Float]) -> Bool {
+        guard !samples.isEmpty else { return true }
+        let work: (shouldSchedule: Bool, generation: UInt64, session: TinyASRStreamingSession, hitSoftLimit: Bool, hitHardCap: Bool)? = lock.withLock {
             guard let session = activeSession else { return nil }
             let room = Self.maxPendingSamples - pendingSamples.count
-            var hitCap = false
+            var hitHardCap = false
             if room > 0 {
                 if samples.count <= room {
                     pendingSamples.append(contentsOf: samples)
                 } else {
                     pendingSamples.append(contentsOf: samples.prefix(room))
-                    hitCap = !didLogQueueCap
+                    hitHardCap = !didLogQueueCap
                     didLogQueueCap = true
                 }
             } else {
-                hitCap = !didLogQueueCap
+                hitHardCap = !didLogQueueCap
                 didLogQueueCap = true
             }
+            let hitSoftLimit = pendingSamples.count >= Self.softPendingLimitSamples
             if isDrainScheduled {
-                return hitCap ? (false, sessionGeneration, session, true) : nil
+                return (false, sessionGeneration, session, hitSoftLimit, hitHardCap)
             }
             isDrainScheduled = true
-            return (true, sessionGeneration, session, hitCap)
+            return (true, sessionGeneration, session, hitSoftLimit, hitHardCap)
         }
-        guard let work else { return }
-        if work.hitCap {
+        guard let work else { return true }
+        if work.hitHardCap {
             KeyboardDiagnosticsLog.record("tinyasr.streamQueueCapped", [
                 "maxSeconds": String(Self.maxPendingSamples / TinyASRRuntime.sampleRate)
             ])
         }
-        guard work.shouldSchedule else { return }
-        queue.async { [weak self] in
-            self?.drainPendingSamples(generation: work.generation, session: work.session)
+        if work.shouldSchedule {
+            queue.async { [weak self] in
+                self?.drainPendingSamples(generation: work.generation, session: work.session)
+            }
         }
+        return !work.hitSoftLimit
     }
 
     private func drainPendingSamples(generation: UInt64, session: TinyASRStreamingSession) {

@@ -196,6 +196,49 @@ final class TinyASRTests: XCTestCase {
         )
     }
 
+    func testOrderedCandidatesPromotesPreferredWritingVariantPerSpokenGroup() {
+        let nordic = ["nl", "sv", "no-Bokmål", "no-Nynorsk", "da", "is", "af"]
+        XCTAssertEqual(
+            TinyASRRuntime.orderedCandidates(nordic, preferredLocales: ["nn-NO"]),
+            ["nl", "sv", "no-Nynorsk", "no-Bokmål", "da", "is", "af"]
+        )
+        XCTAssertEqual(
+            TinyASRRuntime.orderedCandidates(nordic, preferredLocales: ["en-US", "nn-NO"]),
+            ["nl", "sv", "no-Nynorsk", "no-Bokmål", "da", "is", "af"]
+        )
+        XCTAssertEqual(
+            TinyASRRuntime.orderedCandidates(nordic, preferredLocales: ["nb-NO"]),
+            nordic
+        )
+
+        let southSlavic = ["bg", "sr", "sr_latn", "hr", "bs", "sl", "mk"]
+        XCTAssertEqual(
+            TinyASRRuntime.orderedCandidates(southSlavic, preferredLocales: ["sr-Latn-RS"]),
+            ["bg", "sr_latn", "sr", "hr", "bs", "sl", "mk"]
+        )
+        XCTAssertEqual(
+            TinyASRRuntime.orderedCandidates(southSlavic, preferredLocales: ["sr-Cyrl-RS"]),
+            southSlavic
+        )
+
+        let indic = ["hi", "hi-Deva", "mr", "mr-Deva", "ur"]
+        XCTAssertEqual(
+            TinyASRRuntime.orderedCandidates(indic, preferredLocales: ["hi-Deva-IN", "mr-Deva-IN"]),
+            ["hi-Deva", "hi", "mr-Deva", "mr", "ur"]
+        )
+
+        XCTAssertEqual(
+            TinyASRRuntime.orderedCandidates(["zh-Hans", "zh-Hant"], preferredLocales: ["zh-Hant-TW"]),
+            ["zh-Hant", "zh-Hans"]
+        )
+
+        // Kurdish variants are distinct spoken classes and are not collapsed into one group.
+        XCTAssertEqual(
+            TinyASRRuntime.orderedCandidates(["ku-Kurmanji", "ku-Sorani"], preferredLocales: ["ckb-IQ"]),
+            ["ku-Kurmanji", "ku-Sorani"]
+        )
+    }
+
     func testTinyASRTimedTokensPreserveWordBoundariesAndSpeakerSeparationInMeetings() {
         let words: [TinyASRWord] = [
             TinyASRWord(text: "Hello,", start: 0.1, end: 0.4, join: false),
@@ -280,8 +323,10 @@ final class TinyASRTests: XCTestCase {
         XCTAssertTrue(fake.supportsLiveStreaming)
         var partials: [String] = []
         XCTAssertTrue(fake.startStreamingSession { partials.append($0) })
-        fake.appendStreamingSamples([0.1, 0.2, 0.3])
+        XCTAssertTrue(fake.appendStreamingSamples([0.1, 0.2, 0.3]))
         XCTAssertEqual(partials, ["hello"])
+        fake.acceptsMoreAudio = false
+        XCTAssertFalse(fake.appendStreamingSamples([0.4]))
         let result = try await fake.finishStreamingSession()
         XCTAssertEqual(result.text, "Hello world.")
         XCTAssertEqual(result.engineIdentifier, "tinyasr-keyboard")
@@ -360,6 +405,7 @@ private final class FakeStreamingKeyboardModel: InKeyboardModelTranscribing {
     var supportsLiveStreaming: Bool { true }
     var displayName: String? { "TinyASR" }
     var engineIdentifier: String? { "tinyasr-keyboard" }
+    var acceptsMoreAudio = true
     private var partialHandler: (@MainActor (String) -> Void)?
     private(set) var receivedSampleCount = 0
 
@@ -372,9 +418,11 @@ private final class FakeStreamingKeyboardModel: InKeyboardModelTranscribing {
         return true
     }
 
-    func appendStreamingSamples(_ samples: [Float]) {
+    @discardableResult
+    func appendStreamingSamples(_ samples: [Float]) -> Bool {
         receivedSampleCount += samples.count
         partialHandler?("hello")
+        return acceptsMoreAudio
     }
 
     func finishStreamingSession() async throws -> InKeyboardModelTranscript {

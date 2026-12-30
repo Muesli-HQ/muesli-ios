@@ -85,6 +85,9 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
             bridge.onMessageWithReply = { [weak self] envelope, reply in
                 self?.handleInteractiveMessage(envelope, reply: reply)
             }
+            bridge.onMessageDataWithReply = { [weak self] messageData, reply in
+                self?.handleIncomingFastFileMessageData(messageData, reply: reply)
+            }
         }
     }
 
@@ -166,7 +169,33 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
         )
     }
 
+    /// Handles one incoming `WatchFastFileFrame` binary payload synchronously,
+    /// returning the encoded `WatchTransferReceipt` envelope bytes (or empty
+    /// `Data` when no receipt applies).
+    func receiveFastFileData(_ messageData: Data) -> Data {
+        guard let receiptEnvelope = importSession.handleIncomingFastFileData(messageData),
+              let encoded = try? WatchFastFileFrame.encodeEnvelope(receiptEnvelope)
+        else {
+            return Data()
+        }
+        return encoded
+    }
+
     // MARK: - Interactive Message Handling
+
+    private func handleIncomingFastFileMessageData(
+        _ messageData: Data,
+        reply: @escaping @Sendable (Data) -> Void
+    ) {
+        Task {
+            let bgToken = await Self.beginShortBackgroundTask(name: "Muesli Watch fast file")
+            defer {
+                Task { @MainActor in Self.endShortBackgroundTask(bgToken) }
+            }
+            let replyData = self.receiveFastFileData(messageData)
+            reply(replyData)
+        }
+    }
 
     private func handleInteractiveMessage(
         _ envelope: WatchTransportEnvelope,
@@ -330,6 +359,12 @@ private final class WatchConnectivityTransportBridge: NSObject, WatchTransportSi
             _ reply: @escaping @Sendable (WatchTransportEnvelope?) -> Void
         ) -> Void
     )?
+    var onMessageDataWithReply: (
+        @Sendable (
+            _ messageData: Data,
+            _ reply: @escaping @Sendable (Data) -> Void
+        ) -> Void
+    )?
 
     private var session: WCSession? {
         WCSession.isSupported() ? WCSession.default : nil
@@ -472,6 +507,25 @@ private final class WatchConnectivityTransportBridge: NSObject, WatchTransportSi
         }
     }
 
+    nonisolated func session(_ session: WCSession, didReceiveMessageData messageData: Data) {
+        onMessageDataWithReply?(messageData) { _ in }
+    }
+
+    nonisolated func session(
+        _ session: WCSession,
+        didReceiveMessageData messageData: Data,
+        replyHandler: @escaping (Data) -> Void
+    ) {
+        if let onMessageDataWithReply {
+            let replyBox = WatchDataReplyBox(replyHandler)
+            onMessageDataWithReply(messageData) { replyData in
+                replyBox.call(replyData)
+            }
+        } else {
+            replyHandler(Data())
+        }
+    }
+
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
         guard let metadata = file.metadata,
               let envelope = WatchTransportEnvelope(dictionary: metadata)
@@ -502,5 +556,17 @@ private struct WatchReplyBox: @unchecked Sendable {
 
     func call(_ reply: [String: Any]) {
         handler(reply)
+    }
+}
+
+private struct WatchDataReplyBox: @unchecked Sendable {
+    private let handler: (Data) -> Void
+
+    init(_ handler: @escaping (Data) -> Void) {
+        self.handler = handler
+    }
+
+    func call(_ data: Data) {
+        handler(data)
     }
 }

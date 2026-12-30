@@ -705,6 +705,261 @@ final class WatchImportIntegrationTests: XCTestCase {
         XCTAssertTrue(LocalTranscriptionModel.whisperLargeTurbo.supportsBackgroundWatchTranscription)
     }
 
+    func testWatchFastFileFrameDeliveryStagesVerifiesAndRepliesWithReceipt() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.watchSegmentTranscriberOverride = { _ in
+            DetailedTranscriptionResult(text: "fast path watch note", duration: 0.3, tokens: [])
+        }
+
+        let captureID = UUID()
+        let segmentData = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+
+        // Corrupted fast-path frame must reply with rejected integrityMismatch receipt.
+        let badDescriptor = WatchAudioSegmentDescriptor(
+            captureID: captureID,
+            index: 0,
+            byteCount: segmentData.count,
+            sha256Hex: String(repeating: "0", count: 64),
+            format: WatchAudioFormat(sampleRateHz: 16_000, channelCount: 1, bitRatebps: 32_000),
+            isFinal: true
+        )
+        let badFrame = try WatchFastFileFrame.encode(
+            envelope: try WatchTransportEnvelope.encode(badDescriptor, type: .segmentDescriptor),
+            fileData: segmentData
+        )
+        let badReplyData = runtime.receiveFastFileData(badFrame)
+        let badReplyEnvelope = try XCTUnwrap(WatchFastFileFrame.decodeEnvelope(badReplyData))
+        let badReceipt = try badReplyEnvelope.decode(WatchTransferReceipt.self)
+        XCTAssertEqual(badReceipt.verdict, .rejected)
+        XCTAssertEqual(badReceipt.reason, .integrityMismatch)
+        XCTAssertTrue(runtime.job(captureID: captureID)?.verifiedSegments.isEmpty ?? true)
+
+        // Valid fast-path frame must stage, verify SHA-256, and reply with accepted verified receipt.
+        let goodDescriptor = WatchAudioSegmentDescriptor(
+            captureID: captureID,
+            index: 0,
+            byteCount: segmentData.count,
+            sha256Hex: WatchIntegrity.sha256Hex(segmentData),
+            format: WatchAudioFormat(sampleRateHz: 16_000, channelCount: 1, bitRatebps: 32_000),
+            isFinal: true
+        )
+        let goodFrame = try WatchFastFileFrame.encode(
+            envelope: try WatchTransportEnvelope.encode(goodDescriptor, type: .segmentDescriptor),
+            fileData: segmentData
+        )
+        let goodReplyData = runtime.receiveFastFileData(goodFrame)
+        let goodReplyEnvelope = try XCTUnwrap(WatchFastFileFrame.decodeEnvelope(goodReplyData))
+        let goodReceipt = try goodReplyEnvelope.decode(WatchTransferReceipt.self)
+        XCTAssertEqual(goodReceipt.verdict, .accepted)
+        XCTAssertEqual(goodReceipt.reason, .verified)
+        XCTAssertNotNil(runtime.job(captureID: captureID)?.verifiedSegments[0])
+
+        let manifest = WatchCaptureManifest(
+            captureID: captureID,
+            kind: .quickDictation,
+            captureDevice: .watchMicrophone,
+            title: "Fast Note",
+            startedAt: Date(timeIntervalSince1970: 3_000),
+            endedAt: Date(timeIntervalSince1970: 3_000.3),
+            durationSeconds: 0.3,
+            source: .watch,
+            expectedFinalSegmentCount: 1,
+            isFinal: true
+        )
+        runtime.importSession.receive(try WatchTransportEnvelope.encode(manifest, type: .manifest))
+
+        try await waitUntil {
+            runtime.job(captureID: captureID)?.state == .completed
+        }
+
+        let result = try XCTUnwrap(try store.result(for: captureID))
+        XCTAssertEqual(result.text.lowercased(), "fast path watch note")
+    }
+
+    func testOnWatchTranscriptTextOnlyCompletesInstantlyWhileBackgroundedWithGPUModel() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorModel = defaults.object(forKey: MuesliPreferences.transcriptionModelKey)
+        let priorRemoved = defaults.object(forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        defer {
+            restoreDefault(priorModel, forKey: MuesliPreferences.transcriptionModelKey)
+            restoreDefault(priorRemoved, forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.selectedTranscriptionModel = .cohereTranscribe2
+        coordinator.watchApplicationStateProvider = { .background }
+        XCTAssertFalse(coordinator.isTranscriptionModelReady)
+        XCTAssertNil(coordinator.watchSegmentTranscriberOverride)
+
+        let captureID = UUID()
+        let manifest = WatchCaptureManifest(
+            captureID: captureID,
+            kind: .quickDictation,
+            captureDevice: .watchMicrophone,
+            title: "Instant Wrist Note",
+            startedAt: Date(timeIntervalSince1970: 4_000),
+            endedAt: Date(timeIntervalSince1970: 4_003.2),
+            durationSeconds: 3.2,
+            source: .watch,
+            expectedFinalSegmentCount: 0,
+            isFinal: true,
+            onWatchTranscript: "buy oat milk on the way home",
+            onWatchEngineIdentifier: "tinyasr-watch"
+        )
+        runtime.importSession.receive(try WatchTransportEnvelope.encode(manifest, type: .manifest))
+
+        try await waitUntil {
+            runtime.job(captureID: captureID)?.state == .completed
+        }
+
+        let session = try XCTUnwrap(try store.recordingSession(id: captureID))
+        XCTAssertEqual(session.phase, .completed)
+        XCTAssertEqual(session.source, "watch")
+        XCTAssertEqual(session.syncOrigin, .thisAppleWatch)
+        XCTAssertEqual(session.engineIdentifier, "tinyasr-watch")
+        XCTAssertNil(session.audioFileName)
+        XCTAssertFalse(session.keepsAudioRecording)
+
+        let transcript = try XCTUnwrap(try store.transcript(for: captureID))
+        XCTAssertEqual(transcript.engineIdentifier, "tinyasr-watch")
+        XCTAssertTrue(transcript.text.lowercased().contains("buy oat milk"))
+
+        let result = try XCTUnwrap(try store.result(for: captureID))
+        XCTAssertEqual(result.engineIdentifier, "tinyasr-watch")
+        XCTAssertEqual(result.syncOrigin, .thisAppleWatch)
+
+        let syncRecords = try store.textRecordsNeedingSync()
+        XCTAssertTrue(syncRecords.contains { $0.localSource == "watch" })
+
+        let summary = try XCTUnwrap(runtime.job(captureID: captureID)?.result)
+        XCTAssertEqual(summary.terminalState, .completed)
+        XCTAssertFalse(summary.transcriptPreview.isEmpty)
+    }
+
+    func testOnWatchTranscriptHybridRetainsAudioWhenEnabledAndSkipsIPhoneASR() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorKeepDictation = defaults.object(forKey: MuesliPreferences.keepDictationAudioRecordingsKey)
+        let priorModel = defaults.object(forKey: MuesliPreferences.transcriptionModelKey)
+        let priorRemoved = defaults.object(forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        defaults.set(true, forKey: MuesliPreferences.keepDictationAudioRecordingsKey)
+        defer {
+            restoreDefault(priorKeepDictation, forKey: MuesliPreferences.keepDictationAudioRecordingsKey)
+            restoreDefault(priorModel, forKey: MuesliPreferences.transcriptionModelKey)
+            restoreDefault(priorRemoved, forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        let asrCalls = LockedBox<Int>(0)
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.selectedTranscriptionModel = .cohereTranscribe2
+        coordinator.watchApplicationStateProvider = { .background }
+        coordinator.watchSegmentTranscriberOverride = { _ in
+            asrCalls.withLock { $0 += 1 }
+            return DetailedTranscriptionResult(text: "should not run", duration: 0.3, tokens: [])
+        }
+
+        // First enqueue an audio-only Watch capture that must defer in background on GPU model.
+        let deferredID = UUID()
+        let audioData = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        try deliverSingleSegmentCapture(captureID: deferredID, data: audioData, kind: .quickDictation, to: runtime)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(runtime.job(captureID: deferredID)?.state, .queued)
+
+        // Now deliver a hybrid Watch capture (1 AAC segment + onWatchTranscript) via fast-path frame.
+        let hybridID = UUID()
+        let descriptor = WatchAudioSegmentDescriptor(
+            captureID: hybridID,
+            index: 0,
+            byteCount: audioData.count,
+            sha256Hex: WatchIntegrity.sha256Hex(audioData),
+            format: WatchAudioFormat(sampleRateHz: 16_000, channelCount: 1, bitRatebps: 32_000),
+            isFinal: true
+        )
+        let frame = try WatchFastFileFrame.encode(
+            envelope: try WatchTransportEnvelope.encode(descriptor, type: .segmentDescriptor),
+            fileData: audioData
+        )
+        _ = runtime.receiveFastFileData(frame)
+
+        let hybridManifest = WatchCaptureManifest(
+            captureID: hybridID,
+            kind: .quickDictation,
+            captureDevice: .watchMicrophone,
+            title: "Hybrid Watch Note",
+            startedAt: Date(timeIntervalSince1970: 5_000),
+            endedAt: Date(timeIntervalSince1970: 5_000.3),
+            durationSeconds: 0.3,
+            source: .watch,
+            expectedFinalSegmentCount: 1,
+            isFinal: true,
+            onWatchTranscript: "ship watch build four",
+            onWatchEngineIdentifier: "tinyasr-watch"
+        )
+        runtime.importSession.receive(try WatchTransportEnvelope.encode(hybridManifest, type: .manifest))
+
+        try await waitUntil {
+            runtime.job(captureID: hybridID)?.state == .completed
+        }
+
+        // Instant hybrid job bypassed the deferred audio-only job and never ran iPhone ASR.
+        XCTAssertEqual(asrCalls.withLock { $0 }, 0)
+        XCTAssertEqual(runtime.job(captureID: deferredID)?.state, .queued)
+
+        let session = try XCTUnwrap(try store.recordingSession(id: hybridID))
+        XCTAssertEqual(session.phase, .completed)
+        XCTAssertEqual(session.engineIdentifier, "tinyasr-watch")
+        XCTAssertTrue(session.keepsAudioRecording)
+        let retainedName = try XCTUnwrap(session.audioFileName)
+        let retainedURL = try store.audioFileURL(fileName: retainedName)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: retainedURL.path))
+
+        let result = try XCTUnwrap(try store.result(for: hybridID))
+        XCTAssertTrue(result.text.lowercased().contains("ship watch build four"))
+        XCTAssertEqual(result.engineIdentifier, "tinyasr-watch")
+
+        // Staging directory removed after completion.
+        let stagingDir = directory
+            .appendingPathComponent("Recordings", isDirectory: true)
+            .appendingPathComponent("WatchImportStaging", isDirectory: true)
+            .appendingPathComponent(hybridID.uuidString, isDirectory: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDir.path))
+    }
+
     // MARK: - Helpers
 
     private func deliverSingleSegmentCapture(

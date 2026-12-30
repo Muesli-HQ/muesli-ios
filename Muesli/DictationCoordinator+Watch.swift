@@ -55,7 +55,7 @@ extension DictationCoordinator {
             hasSyncedInitialWatchHistory = true
             watchRuntime.publishRecentWatchHistory()
         }
-        if !watchImportQueue.isEmpty {
+        if watchImportQueue.contains(where: { !canCompleteWatchImportInstantly(captureID: $0) }) {
             prepareModelForWatchImportIfNeeded()
         }
         drainWatchImportQueueIfIdle()
@@ -144,6 +144,20 @@ extension DictationCoordinator {
         }
     }
 
+    func canCompleteWatchImportInstantly(captureID: UUID) -> Bool {
+        guard let job = watchRuntime.job(captureID: captureID),
+              let manifest = job.manifest
+        else { return false }
+        return manifest.kind == .quickDictation && manifest.hasNonEmptyOnWatchTranscript
+    }
+
+    private func canStartWatchImport(captureID: UUID) -> Bool {
+        if canCompleteWatchImportInstantly(captureID: captureID) {
+            return activeWatchImportCaptureID == nil
+        }
+        return canAcceptWatchImport
+    }
+
     var canAcceptWatchImport: Bool {
         !shouldDeferWatchImportForBackgroundGPU
             && (isTranscriptionModelReady || watchSegmentTranscriberOverride != nil)
@@ -159,7 +173,9 @@ extension DictationCoordinator {
         else { return }
         watchImportQueue.append(captureID)
         watchRuntime.importSession.markTranscriptionQueued(captureID: captureID)
-        prepareModelForWatchImportIfNeeded()
+        if !canCompleteWatchImportInstantly(captureID: captureID) {
+            prepareModelForWatchImportIfNeeded()
+        }
         drainWatchImportQueueIfIdle()
     }
 
@@ -177,13 +193,17 @@ extension DictationCoordinator {
     }
 
     func drainWatchImportQueueIfIdle() {
-        guard canAcceptWatchImport, !watchImportQueue.isEmpty else { return }
-        let nextID = watchImportQueue.removeFirst()
+        guard activeWatchImportCaptureID == nil, !watchImportQueue.isEmpty else { return }
+        guard let nextIndex = watchImportQueue.firstIndex(where: { canStartWatchImport(captureID: $0) }) else {
+            return
+        }
+        let nextID = watchImportQueue.remove(at: nextIndex)
         startWatchImportTranscription(captureID: nextID)
     }
 
     private func startWatchImportTranscription(captureID: UUID) {
-        guard !shouldDeferWatchImportForBackgroundGPU else {
+        let isInstantOnWatch = canCompleteWatchImportInstantly(captureID: captureID)
+        guard isInstantOnWatch || !shouldDeferWatchImportForBackgroundGPU else {
             deferWatchImportForForeground(captureID: captureID)
             return
         }
@@ -192,7 +212,7 @@ extension DictationCoordinator {
               let manifest = job.manifest,
               job.allExpectedSegmentsVerified,
               let expectedCount = job.expectedSegmentCount,
-              expectedCount > 0
+              expectedCount > 0 || job.isTextOnlyOnWatchCapture
         else {
             watchRuntime.importSession.fail(captureID: captureID, reason: "Missing staged audio segments")
             drainWatchImportQueueIfIdle()
@@ -200,7 +220,9 @@ extension DictationCoordinator {
         }
 
         activeWatchImportCaptureID = captureID
-        watchRuntime.importSession.markTranscriptionStarted(captureID: captureID)
+        if !isInstantOnWatch {
+            watchRuntime.importSession.markTranscriptionStarted(captureID: captureID)
+        }
         publishWatchAvailabilityIfChanged()
 
         // Acquire the transcription background task synchronously before releasing
@@ -221,6 +243,14 @@ extension DictationCoordinator {
             }
 
             do {
+                if isInstantOnWatch {
+                    try await completeWatchVoiceNoteWithOnWatchTranscript(
+                        captureID: captureID,
+                        manifest: manifest,
+                        expectedSegmentCount: expectedCount
+                    )
+                    return
+                }
                 let segmentURLs = try (0..<expectedCount).map { index in
                     try store.watchStagedSegmentURL(captureID: captureID, index: index)
                 }
@@ -245,7 +275,7 @@ extension DictationCoordinator {
                 deferredForBackground = true
                 deferWatchImportForForeground(captureID: captureID)
             } catch {
-                if shouldDeferWatchImportError(error) {
+                if !isInstantOnWatch && shouldDeferWatchImportError(error) {
                     deferredForBackground = true
                     deferWatchImportForForeground(captureID: captureID)
                 } else {
@@ -257,6 +287,96 @@ extension DictationCoordinator {
                 }
             }
         }
+    }
+
+    private func completeWatchVoiceNoteWithOnWatchTranscript(
+        captureID: UUID,
+        manifest: WatchCaptureManifest,
+        expectedSegmentCount: Int
+    ) async throws {
+        let rawOnWatchText = manifest.onWatchTranscript?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let postProcessed = postProcessTranscript(rawOnWatchText)
+        let cleaned = await cleanUpWatchVoiceNoteTranscript(postProcessed)
+
+        let keepsAudio = MuesliPreferences.keepDictationAudioRecordingsEnabled
+        var retainedFileName: String?
+        var resolvedDuration = manifest.durationSeconds
+
+        if expectedSegmentCount > 0 && keepsAudio {
+            let segmentURLs = try (0..<expectedSegmentCount).map { index in
+                try store.watchStagedSegmentURL(captureID: captureID, index: index)
+            }
+            let retainedURL = try store.newWatchAudioFileURL(sessionID: captureID)
+            let concatenation = try await WatchAudioConcatenator.concatenate(
+                segmentURLs: segmentURLs,
+                destinationURL: retainedURL
+            )
+            retainedFileName = retainedURL.lastPathComponent
+            if resolvedDuration <= 0 {
+                resolvedDuration = concatenation.totalDuration
+            }
+        }
+
+        let endedAt = manifest.endedAt ?? manifest.startedAt.addingTimeInterval(max(resolvedDuration, 0))
+        let rawEngineID = manifest.onWatchEngineIdentifier?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let engineID = rawEngineID.isEmpty ? "tinyasr-watch" : rawEngineID
+
+        let transcript = Transcript(
+            sessionID: captureID,
+            text: cleaned,
+            createdAt: manifest.startedAt,
+            engineIdentifier: engineID
+        )
+        try store.saveTranscript(transcript)
+        cacheTranscript(transcript)
+
+        let session = RecordingSession(
+            id: captureID,
+            requestID: captureID,
+            kind: .quickDictation,
+            title: manifest.title ?? RecordingSessionKind.quickDictation.title,
+            createdAt: manifest.startedAt,
+            startedAt: manifest.startedAt,
+            endedAt: endedAt,
+            phase: .completed,
+            audioFileName: retainedFileName,
+            keepsAudioRecording: retainedFileName != nil,
+            transcriptID: transcript.id,
+            engineIdentifier: engineID,
+            source: manifest.source.rawValue,
+            hasDurableAudioCheckpoint: false,
+            protectedAudioUntilTranscriptCompletes: false
+        )
+        try store.saveSession(session)
+        exportRetainedAudioIfNeeded(for: session)
+
+        let result = DictationResult(
+            requestID: captureID,
+            sessionID: session.id,
+            text: cleaned,
+            createdAt: session.createdAt,
+            engineIdentifier: engineID,
+            source: session.source
+        )
+        try store.saveResult(result)
+        try? store.deleteWatchStagingDirectory(captureID: captureID)
+        scheduleICloudSyncAfterLocalChange(reason: "watch_voice_note_completed")
+        refreshHistory()
+
+        let summary = WatchResultSummary(
+            captureID: captureID,
+            kind: .quickDictation,
+            source: manifest.source,
+            terminalState: .completed,
+            resolvedTitle: session.title ?? manifest.resolvedTitle,
+            durationSeconds: max(resolvedDuration, 0),
+            wordCount: Self.watchWordCount(cleaned),
+            transcriptPreview: cleaned,
+            updatedAt: .now
+        )
+        watchRuntime.importSession.finishTranscription(summary)
     }
 
     private func shouldDeferWatchImportError(_ error: Error) -> Bool {

@@ -361,6 +361,7 @@ targets:
       - path: Tests/MuesliTests/VoiceNoteTranscriptionStopTests.swift
       - path: Tests/MuesliTests/WatchAudioConcatenatorTests.swift
       - path: Tests/MuesliTests/WatchImportIntegrationTests.swift
+      - path: Tests/MuesliTests/MeetingAndVoiceNoteReprocessTests.swift
       - path: Shared
       - path: MuesliKeyboard
         excludes:

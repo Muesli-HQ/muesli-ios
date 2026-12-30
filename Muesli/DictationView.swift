@@ -115,11 +115,22 @@ struct DictationView: View {
                 ),
                    let session = coordinator.recordingSession(for: result),
                    let audioURL = coordinator.audioFileURL(for: result) {
-                    DictationAudioDetailView(text: result.text, createdAt: result.createdAt, session: session, audioURL: audioURL, canDeleteAudio: !coordinator.isCapturingVoiceNote(sessionID: session.id), isRecording: coordinator.isAudioCaptureActive) {
-                        coordinator.copyToClipboard(result)
-                    } onDeleteAudio: {
-                        coordinator.deleteDictationAudio(sessionID: session.id)
-                    }
+                    DictationAudioDetailView(
+                        text: result.text,
+                        createdAt: result.createdAt,
+                        session: session,
+                        audioURL: audioURL,
+                        canDeleteAudio: !coordinator.isCapturingVoiceNote(sessionID: session.id),
+                        isRecording: coordinator.isAudioCaptureActive,
+                        isRetranscribing: coordinator.isRetranscribing(sessionID: session.id),
+                        canRetranscribe: coordinator.canRetranscribeVoiceNote(session),
+                        modelName: coordinator.selectedTranscriptionModel.shortName,
+                        retranscribeError: coordinator.reprocessErrorBySessionID[session.id],
+                        onCopy: { coordinator.copyToClipboard(result) },
+                        onRetranscribe: { coordinator.retranscribeVoiceNote(sessionID: session.id) },
+                        onDismissRetranscribeError: { coordinator.clearReprocessError(for: session.id) },
+                        onDeleteAudio: { coordinator.deleteDictationAudio(sessionID: session.id) }
+                    )
                 } else {
                     DictationAudioMissingView()
                 }
@@ -645,9 +656,22 @@ struct DictationView: View {
                                 )
                             let canOpen = session?.isLongForm == true || hasPlayableAudio
 
+                            let hasRetainedAudio = session.map {
+                                coordinator.hasRetainedAudioForRetranscription($0)
+                            } ?? false
+                            let isRetranscribingRow = session.map {
+                                coordinator.isRetranscribing(sessionID: $0.id)
+                            } ?? false
+                            let canRetranscribeRow = session.map {
+                                coordinator.canRetranscribeVoiceNote($0)
+                            } ?? false
+
                             DictationHistoryRow(
                                 result: result,
                                 session: session,
+                                isRetranscribing: isRetranscribingRow,
+                                canRetranscribe: canRetranscribeRow,
+                                retranscribeModelName: coordinator.selectedTranscriptionModel.shortName,
                                 onOpen: canOpen ? {
                                     openCompletedVoiceNote(
                                         result: result,
@@ -657,6 +681,11 @@ struct DictationView: View {
                                 } : nil,
                                 onPlay: hasPlayableAudio ? {
                                     navigationPath.append(result.id)
+                                } : nil,
+                                onRetranscribe: (hasRetainedAudio && !shouldUseMockDictations) ? {
+                                    if let session {
+                                        coordinator.retranscribeVoiceNote(sessionID: session.id)
+                                    }
                                 } : nil,
                                 onCopy: { coordinator.copyToClipboard(result) },
                                 onDelete: { Task { await coordinator.deleteDictation(result) } }
@@ -1402,11 +1431,16 @@ private struct DictationSourceFilterPicker: View {
 private struct DictationHistoryRow: View {
     let result: DictationResult
     let session: RecordingSession?
+    var isRetranscribing = false
+    var canRetranscribe = false
+    var retranscribeModelName = ""
     let onOpen: (() -> Void)?
     let onPlay: (() -> Void)?
+    var onRetranscribe: (() -> Void)? = nil
     let onCopy: () -> Void
     let onDelete: () -> Void
     @State private var isConfirmingDelete = false
+    @State private var isConfirmingRetranscribe = false
 
     var body: some View {
         Group {
@@ -1420,6 +1454,32 @@ private struct DictationHistoryRow: View {
             } else {
                 rowSurface
             }
+        }
+        .contextMenu {
+            Button("Copy", systemImage: "doc.on.doc", action: onCopy)
+            if onRetranscribe != nil {
+                Button("Re-transcribe", systemImage: "waveform") {
+                    isConfirmingRetranscribe = true
+                }
+                .disabled(!canRetranscribe || isRetranscribing)
+            }
+            if !isRetranscribing {
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    isConfirmingDelete = true
+                }
+            }
+        }
+        .confirmationDialog(
+            "Re-transcribe with \(retranscribeModelName)?",
+            isPresented: $isConfirmingRetranscribe,
+            titleVisibility: .visible
+        ) {
+            Button("Re-transcribe") {
+                onRetranscribe?()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Replaces the current transcript from the saved recording. The saved audio stays in place.")
         }
         .confirmationDialog(
             "Delete this voice note?",
@@ -1514,6 +1574,17 @@ private struct DictationHistoryRow: View {
                 }
 
                 DictationOriginChip(origin: origin)
+            }
+
+            if isRetranscribing {
+                HStack(spacing: MuesliTheme.spacing8) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(MuesliTheme.accent)
+                    Text("Re-transcribing…")
+                        .font(MuesliTheme.captionMedium())
+                        .foregroundStyle(MuesliTheme.textSecondary)
+                }
             }
 
             ExpandableTranscriptPreview(text: result.text, resultID: result.id)
@@ -1696,13 +1767,20 @@ struct DictationAudioDetailView: View {
     var additionalText: [String] = []
     var canDeleteAudio = true
     let isRecording: Bool
+    var isRetranscribing = false
+    var canRetranscribe = false
+    var modelName = ""
+    var retranscribeError: String? = nil
     let onCopy: () -> Void
+    var onRetranscribe: (() -> Void)? = nil
+    var onDismissRetranscribeError: (() -> Void)? = nil
     let onDeleteAudio: () -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var filesExportStatus: String?
     @State private var isFilesExporterPresented = false
     @State private var isDeleteAudioConfirmationPresented = false
+    @State private var isRetranscribeConfirmationPresented = false
     @State private var audioDocument: AudioFileDocument?
 
     private var uniqueAdditionalText: [String] {
@@ -1721,6 +1799,47 @@ struct DictationAudioDetailView: View {
                     Text(createdAt, formatter: Self.dateFormatter)
                         .font(MuesliTheme.callout())
                         .foregroundStyle(MuesliTheme.textSecondary)
+                }
+
+                if isRetranscribing {
+                    MuesliSurface(cornerRadius: MuesliTheme.cornerMedium) {
+                        HStack(spacing: MuesliTheme.spacing12) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(MuesliTheme.accent)
+                            Text(modelName.isEmpty ? "Re-transcribing…" : "Re-transcribing with \(modelName)…")
+                                .font(MuesliTheme.captionMedium())
+                                .foregroundStyle(MuesliTheme.textPrimary)
+                            Spacer()
+                        }
+                        .padding(MuesliTheme.spacing12)
+                    }
+                }
+
+                if let retranscribeError {
+                    MuesliSurface(cornerRadius: MuesliTheme.cornerMedium) {
+                        HStack(alignment: .top, spacing: MuesliTheme.spacing12) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(MuesliTheme.destructive)
+                                .padding(.top, 2)
+                            Text(retranscribeError)
+                                .font(MuesliTheme.caption())
+                                .foregroundStyle(MuesliTheme.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            if let onDismissRetranscribeError {
+                                Button(action: onDismissRetranscribeError) {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(MuesliTheme.textTertiary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Dismiss error")
+                            }
+                        }
+                        .padding(MuesliTheme.spacing12)
+                    }
                 }
 
                 MuesliSurface(cornerRadius: MuesliTheme.cornerLarge) {
@@ -1765,7 +1884,23 @@ struct DictationAudioDetailView: View {
                                     .font(MuesliTheme.captionMedium())
                             }
                             .buttonStyle(.plain)
-                            .disabled(!canDeleteAudio)
+                            .disabled(!canDeleteAudio || isRetranscribing)
+                        }
+
+                        if onRetranscribe != nil {
+                            Button {
+                                isRetranscribeConfirmationPresented = true
+                            } label: {
+                                Label("Re-transcribe", systemImage: "waveform")
+                                    .font(MuesliTheme.headline())
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 42)
+                                    .foregroundStyle(MuesliTheme.accent)
+                                    .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.accent)
+                            }
+                            .buttonStyle(MuesliPressableButtonStyle())
+                            .disabled(!canRetranscribe || isRetranscribing)
+                            .accessibilityIdentifier("voiceNoteDetail.retranscribeButton")
                         }
 
                         VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
@@ -1823,6 +1958,18 @@ struct DictationAudioDetailView: View {
         .background(MuesliTheme.backgroundBase)
         .navigationTitle("Voice Note")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(
+            modelName.isEmpty ? "Re-transcribe saved recording?" : "Re-transcribe with \(modelName)?",
+            isPresented: $isRetranscribeConfirmationPresented,
+            titleVisibility: .visible
+        ) {
+            Button("Re-transcribe") {
+                onRetranscribe?()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Replaces the current transcript from the saved recording. The saved audio stays in place.")
+        }
         .alert(
             "Delete saved audio?",
             isPresented: $isDeleteAudioConfirmationPresented,
@@ -1834,10 +1981,10 @@ struct DictationAudioDetailView: View {
                     filesExportStatus = "Audio delete failed"
                 }
             }
-            .disabled(!canDeleteAudio)
+            .disabled(!canDeleteAudio || isRetranscribing)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes only the local WAV recording. The transcript and voice note stay in history.")
+            Text("This removes only the local audio recording. The transcript and voice note stay in history.")
         }
         .fileExporter(
             isPresented: $isFilesExporterPresented,

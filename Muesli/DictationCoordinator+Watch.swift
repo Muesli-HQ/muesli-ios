@@ -81,6 +81,7 @@ extension DictationCoordinator {
         } else if isMeetingTranscribing
             || voiceNoteLifecycleState.isWorkActive
             || activeWatchImportCaptureID != nil
+            || !retranscribingSessionIDs.isEmpty
             || isImportingAudio
             || statusText == "Transcribing"
             || isRemovingTranscriptionModel
@@ -165,6 +166,7 @@ extension DictationCoordinator {
             && !recordingStartupInProgress
             && !isImportingAudio
             && activeWatchImportCaptureID == nil
+            && retranscribingSessionIDs.isEmpty
     }
 
     func enqueueWatchImport(_ captureID: UUID) {
@@ -766,6 +768,7 @@ extension DictationCoordinator {
               !keyboardSessionState.isWorkflowActive,
               activeRequest == nil,
               activeWatchImportCaptureID == nil,
+              retranscribingSessionIDs.isEmpty,
               !isImportingAudio,
               statusText != "Transcribing"
         else {

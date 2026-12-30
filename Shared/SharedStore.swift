@@ -118,6 +118,13 @@ struct SharedStore: Sendable {
         eventPoster.post(.resultChanged)
     }
 
+    /// Updates an existing history entry in place (marking it dirty for iCloud sync)
+    /// without overwriting keyboard dictation pickup or dictation handoff status.
+    func updateHistoryResult(_ result: DictationResult) throws {
+        try database().saveHistoryOnlyResult(result)
+        eventPoster.post(.resultChanged)
+    }
+
     func pendingKeyboardDeliveries() throws -> [DictationResult] {
         try database().pendingKeyboardDeliveries()
     }

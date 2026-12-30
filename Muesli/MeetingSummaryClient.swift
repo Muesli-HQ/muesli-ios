@@ -517,4 +517,18 @@ struct MeetingSummaryConfiguration {
                     template: MuesliPreferences.meetingTemplate, apiKey: MeetingSummaryClient.storedAPIKey(for: backend),
                     customLLM: customLLM)
     }
+
+    @MainActor
+    var isConfigured: Bool {
+        switch backend {
+        case .chatGPT:
+            ChatGPTAuthManager.shared.isAuthenticated
+        case .openRouter, .openAI, .anthropic:
+            !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .customLLM:
+            CustomLLMEndpoint.url(from: customLLM.url, format: customLLM.format) != nil
+                && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && (!customLLM.format.requiresAPIKey || !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
 }

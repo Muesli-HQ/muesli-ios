@@ -541,6 +541,12 @@ struct MeetingHistoryDestination: View {
                 canStopRecording: coordinator.canStopMeetingCapture(sessionID: session.id),
                 isRecoveryNeeded: coordinator.meetingNeedsRecovery(sessionID: session.id),
                 isProcessingCurrentMeeting: session.phase == .transcribing || coordinator.isWatchImportActive(session.id),
+                isSummarizing: coordinator.isResummarizingMeeting(session.id),
+                isRetranscribing: coordinator.isRetranscribing(sessionID: session.id),
+                canResummarize: coordinator.canResummarizeMeeting(session),
+                hasRetainedAudioForRetranscription: coordinator.hasRetainedAudioForRetranscription(session),
+                canRetranscribe: coordinator.canRetranscribeMeeting(session),
+                reprocessError: coordinator.reprocessErrorBySessionID[session.id],
                 liveState: coordinator.voiceNoteLiveState,
                 statusText: coordinator.activeMeetingSessionID == session.id ? coordinator.effectiveMeetingStatusText : session.phase.title,
                 actionStatusText: coordinator.clipboardStatusText,
@@ -548,6 +554,9 @@ struct MeetingHistoryDestination: View {
                 modelName: coordinator.selectedTranscriptionModel.shortName,
                 onPrepareModel: coordinator.prepareModel,
                 onTranscribe: { coordinator.transcribeSession(session) },
+                onResummarize: { coordinator.resummarizeMeeting(sessionID: session.id) },
+                onRetranscribe: { coordinator.retranscribeMeeting(sessionID: session.id) },
+                onDismissReprocessError: { coordinator.clearReprocessError(for: session.id) },
                 onStopRecording: { coordinator.stopCurrentMeetingRecording() },
                 onDiscardRecording: {
                     coordinator.cancelCurrentMeetingRecording()
@@ -950,6 +959,12 @@ private struct MeetingSessionDetailView: View {
     let canStopRecording: Bool
     let isRecoveryNeeded: Bool
     let isProcessingCurrentMeeting: Bool
+    let isSummarizing: Bool
+    let isRetranscribing: Bool
+    let canResummarize: Bool
+    let hasRetainedAudioForRetranscription: Bool
+    let canRetranscribe: Bool
+    let reprocessError: String?
     let liveState: VoiceNoteLiveState
     let statusText: String
     let actionStatusText: String?
@@ -957,6 +972,9 @@ private struct MeetingSessionDetailView: View {
     let modelName: String
     let onPrepareModel: () -> Void
     let onTranscribe: () -> Void
+    let onResummarize: () -> Void
+    let onRetranscribe: () -> Void
+    let onDismissReprocessError: () -> Void
     let onStopRecording: () -> Void
     let onDiscardRecording: () -> Void
     let onCopy: (String, MeetingContentTab) -> Void
@@ -970,6 +988,7 @@ private struct MeetingSessionDetailView: View {
     @State private var isConfirmingDelete = false
     @State private var isConfirmingAudioDelete = false
     @State private var isConfirmingDiscardRecording = false
+    @State private var isConfirmingRetranscribe = false
     @State private var editedTitle: String?
     @State private var titleDraft = ""
     @State private var isEditingTitle = false
@@ -986,6 +1005,12 @@ private struct MeetingSessionDetailView: View {
                 detailHeader
                 if let actionStatusText {
                     MeetingActionStatusLabel(statusText: actionStatusText)
+                }
+                if isRetranscribing {
+                    retranscribingBanner
+                }
+                if let reprocessError {
+                    reprocessErrorBanner(message: reprocessError)
                 }
                 if isCompletedMeeting {
                     contentSection
@@ -1009,6 +1034,44 @@ private struct MeetingSessionDetailView: View {
         .accessibilityIdentifier("meeting.detail")
         .navigationTitle("Meeting")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if shouldShowDetailOverflowMenu {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        if isCompletedMeeting {
+                            Button {
+                                triggerResummarize()
+                            } label: {
+                                Label(summaryActionTitle, systemImage: "sparkles")
+                            }
+                            .disabled(!canResummarize || isSummarizing || isRetranscribing)
+                        }
+
+                        if hasRetainedAudioForRetranscription {
+                            Button {
+                                isConfirmingRetranscribe = true
+                            } label: {
+                                Label("Re-transcribe", systemImage: "waveform")
+                            }
+                            .disabled(!canRetranscribe || isSummarizing || isRetranscribing)
+                        }
+
+                        Button {
+                            titleDraft = displayTitle
+                            isEditingTitle = true
+                        } label: {
+                            Label("Edit Title", systemImage: "pencil")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(MuesliTheme.accent)
+                    }
+                    .accessibilityLabel("Meeting actions")
+                    .accessibilityIdentifier("meetingDetail.overflowMenu")
+                }
+            }
+        }
         .sheet(item: $sharePayload) { payload in
             MeetingShareSheet(items: payload.items)
         }
@@ -1066,6 +1129,19 @@ private struct MeetingSessionDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This deletes the in-progress audio recording and meeting notes from local history.")
+        }
+        .confirmationDialog(
+            "Re-transcribe with \(modelName)?",
+            isPresented: $isConfirmingRetranscribe,
+            titleVisibility: .visible
+        ) {
+            Button("Re-transcribe") {
+                flushPendingManualNotes()
+                onRetranscribe()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Replaces the current transcript from the saved audio. Written notes and saved audio stay in place.")
         }
         .onAppear {
             manualNotesDraft = session.manualNotes ?? ""
@@ -1390,6 +1466,22 @@ private struct MeetingSessionDetailView: View {
                         }
                         .buttonStyle(MuesliPressableButtonStyle())
 
+                        if hasRetainedAudioForRetranscription {
+                            Button {
+                                isConfirmingRetranscribe = true
+                            } label: {
+                                Label("Re-transcribe", systemImage: "waveform")
+                                    .font(MuesliTheme.headline())
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 44)
+                                    .foregroundStyle(MuesliTheme.accent)
+                                    .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: nil)
+                            }
+                            .buttonStyle(MuesliPressableButtonStyle())
+                            .disabled(!canRetranscribe || isSummarizing || isRetranscribing)
+                            .accessibilityIdentifier("meetingDetail.retranscribeAudio")
+                        }
+
                         Button(role: .destructive) {
                             isConfirmingAudioDelete = true
                         } label: {
@@ -1400,6 +1492,7 @@ private struct MeetingSessionDetailView: View {
                                 .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.destructive)
                         }
                         .buttonStyle(MuesliPressableButtonStyle())
+                        .disabled(isRetranscribing)
                         .accessibilityLabel("Delete meeting audio")
                     }
                 }
@@ -1489,6 +1582,7 @@ private struct MeetingSessionDetailView: View {
                 .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.destructive)
             }
             .buttonStyle(MuesliPressableButtonStyle())
+            .disabled(isSummarizing || isRetranscribing)
         }
     }
 
@@ -1510,12 +1604,36 @@ private struct MeetingSessionDetailView: View {
                         .font(MuesliTheme.title3())
                         .foregroundStyle(MuesliTheme.textPrimary)
                     Spacer()
+
+                    if isCompletedMeeting, hasMeetingSummary, !isSummarizing {
+                        Button {
+                            triggerResummarize()
+                        } label: {
+                            Label("Re-summarize", systemImage: "sparkles")
+                                .font(MuesliTheme.captionMedium())
+                                .foregroundStyle(MuesliTheme.accent)
+                                .padding(.horizontal, 10)
+                                .frame(height: 30)
+                                .muesliGlassButton(cornerRadius: 22, tint: MuesliTheme.accent)
+                        }
+                        .buttonStyle(MuesliPressableButtonStyle())
+                        .disabled(!canResummarize || isRetranscribing)
+                        .accessibilityIdentifier("meetingDetail.resummarizeButton")
+                    }
                 }
 
                 if let transcript {
                     MeetingTranscriptContent(
                         transcript: transcript,
-                        selectedContent: $selectedContent
+                        selectedContent: $selectedContent,
+                        alwaysIncludeNotesTab: isCompletedMeeting,
+                        isSummarizing: isSummarizing,
+                        canResummarize: canResummarize && !isRetranscribing,
+                        hasRetainedAudio: hasRetainedAudioForRetranscription,
+                        canRetranscribe: canRetranscribe && !isSummarizing && !isRetranscribing,
+                        summaryConfigurationHint: summaryConfigurationHint,
+                        onResummarize: triggerResummarize,
+                        onRetranscribe: { isConfirmingRetranscribe = true }
                     )
                 } else if let error = session.errorMessage {
                     Text(error)
@@ -1531,6 +1649,73 @@ private struct MeetingSessionDetailView: View {
             }
             .padding(MuesliTheme.spacing16)
         }
+    }
+
+    private var retranscribingBanner: some View {
+        MeetingPanel(tint: MuesliTheme.transcribing) {
+            HStack(spacing: MuesliTheme.spacing12) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(MuesliTheme.transcribing)
+                Text("Re-transcribing with \(modelName)…")
+                    .font(MuesliTheme.captionMedium())
+                    .foregroundStyle(MuesliTheme.textPrimary)
+                Spacer()
+            }
+            .padding(MuesliTheme.spacing12)
+        }
+        .accessibilityIdentifier("meetingDetail.retranscribingBanner")
+    }
+
+    private func reprocessErrorBanner(message: String) -> some View {
+        MeetingPanel(tint: MuesliTheme.destructive) {
+            HStack(alignment: .top, spacing: MuesliTheme.spacing12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(MuesliTheme.destructive)
+                    .padding(.top, 2)
+                Text(message)
+                    .font(MuesliTheme.caption())
+                    .foregroundStyle(MuesliTheme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: MuesliTheme.spacing8)
+                Button(action: onDismissReprocessError) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(MuesliTheme.textTertiary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss error")
+            }
+            .padding(MuesliTheme.spacing12)
+        }
+    }
+
+    private var shouldShowDetailOverflowMenu: Bool {
+        !canStopRecording && !isProcessingCurrentMeeting && (isCompletedMeeting || hasRetainedAudioForRetranscription)
+    }
+
+    private var summaryActionTitle: String {
+        if transcript?.summaryState == .failed {
+            return "Retry Summary"
+        }
+        if hasMeetingSummary {
+            return "Re-summarize"
+        }
+        return "Generate Summary"
+    }
+
+    private var summaryConfigurationHint: String? {
+        let config = MeetingSummaryConfiguration.current()
+        guard !config.isConfigured else { return nil }
+        return "Configure \(config.backend.label) in Settings to generate meeting summaries."
+    }
+
+    private func triggerResummarize() {
+        flushPendingManualNotes()
+        selectedContent = .notes
+        onResummarize()
     }
 
     private func detailBadge(_ title: String, systemImage: String) -> some View {
@@ -1587,7 +1772,7 @@ private struct MeetingSessionDetailView: View {
     }
 
     private var hasMeetingSummary: Bool {
-        !(transcript?.summaryText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        DictationCoordinator.hasValidMeetingSummary(transcript)
     }
 
     private var canEditManualNotes: Bool {
@@ -1618,9 +1803,12 @@ private struct MeetingSessionDetailView: View {
     }
 
     private func resolvedContent(for transcript: Transcript) -> MeetingContentTab {
-        transcript.availableMeetingTabs.contains(selectedContent)
+        let tabs = isCompletedMeeting
+            ? transcript.availableMeetingTabs(includingNotes: true)
+            : transcript.availableMeetingTabs
+        return tabs.contains(selectedContent)
             ? selectedContent
-            : (transcript.availableMeetingTabs.first ?? .raw)
+            : (tabs.first ?? .raw)
     }
 
     private func copyText(for transcript: Transcript) -> String {
@@ -1944,9 +2132,21 @@ private extension RecordingSession {
 private struct MeetingTranscriptContent: View {
     let transcript: Transcript
     @Binding var selectedContent: MeetingContentTab
+    var alwaysIncludeNotesTab = false
+    var isSummarizing = false
+    var canResummarize = false
+    var hasRetainedAudio = false
+    var canRetranscribe = false
+    var summaryConfigurationHint: String? = nil
+    var onResummarize: (() -> Void)? = nil
+    var onRetranscribe: (() -> Void)? = nil
 
     private var availableTabs: [MeetingContentTab] {
-        transcript.availableMeetingTabs
+        transcript.availableMeetingTabs(includingNotes: alwaysIncludeNotesTab)
+    }
+
+    private var hasValidSummary: Bool {
+        DictationCoordinator.hasValidMeetingSummary(transcript)
     }
 
     var body: some View {
@@ -1975,17 +2175,23 @@ private struct MeetingTranscriptContent: View {
 
             switch resolvedSelection {
             case .notes:
-                MarkdownLikeText(text: transcript.summaryText ?? "")
+                notesTabContent
             case .speakers:
-                SpeakerTranscriptView(text: transcript.speakerTranscript ?? "")
+                VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
+                    SpeakerTranscriptView(text: transcript.speakerTranscript ?? "")
+                    transcriptRetranscribeFooter
+                }
             case .raw:
-                Text(transcript.text.isEmpty ? "No speech detected." : transcript.text)
-                    .font(MuesliTheme.body())
-                    .foregroundStyle(MuesliTheme.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
+                    Text(transcript.text.isEmpty ? "No speech detected." : transcript.text)
+                        .font(MuesliTheme.body())
+                        .foregroundStyle(MuesliTheme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    transcriptRetranscribeFooter
+                }
             }
 
-            if let error = statusError {
+            if resolvedSelection != .notes, let error = statusError {
                 Text(error)
                     .font(MuesliTheme.caption())
                     .foregroundStyle(MuesliTheme.textTertiary)
@@ -1996,6 +2202,124 @@ private struct MeetingTranscriptContent: View {
             if !availableTabs.contains(selectedContent) {
                 selectedContent = availableTabs.first ?? .raw
             }
+        }
+    }
+
+    @ViewBuilder
+    private var notesTabContent: some View {
+        VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
+            if isSummarizing {
+                HStack(spacing: MuesliTheme.spacing8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(MuesliTheme.accent)
+                    Text("Summarizing…")
+                        .font(MuesliTheme.captionMedium())
+                        .foregroundStyle(MuesliTheme.textSecondary)
+                }
+                .padding(MuesliTheme.spacing12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(MuesliTheme.surfacePrimary)
+                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
+            }
+
+            if transcript.summaryState == .failed && !isSummarizing {
+                VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
+                    Label("Summary failed", systemImage: "exclamationmark.triangle")
+                        .font(MuesliTheme.headline())
+                        .foregroundStyle(MuesliTheme.destructive)
+
+                    if let message = transcript.summaryErrorMessage,
+                       !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(message)
+                            .font(MuesliTheme.caption())
+                            .foregroundStyle(MuesliTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let hint = summaryConfigurationHint {
+                        Text(hint)
+                            .font(MuesliTheme.caption())
+                            .foregroundStyle(MuesliTheme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let onResummarize {
+                        Button(action: onResummarize) {
+                            Label("Retry Summary", systemImage: "arrow.clockwise")
+                                .font(MuesliTheme.headline())
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 40)
+                                .foregroundStyle(.white)
+                                .muesliProminentGlass(
+                                    RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                                    tint: MuesliTheme.accent
+                                )
+                        }
+                        .buttonStyle(MuesliPressableButtonStyle())
+                        .disabled(!canResummarize)
+                        .accessibilityIdentifier("meetingDetail.retrySummaryButton")
+                    }
+                }
+                .padding(MuesliTheme.spacing12)
+                .background(MuesliTheme.surfacePrimary)
+                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
+            }
+
+            if hasValidSummary {
+                MarkdownLikeText(text: transcript.summaryText ?? "")
+                    .opacity(isSummarizing ? 0.6 : 1)
+            } else if !isSummarizing && transcript.summaryState != .failed {
+                VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
+                    Text("No summary generated yet.")
+                        .font(MuesliTheme.body())
+                        .foregroundStyle(MuesliTheme.textSecondary)
+
+                    if let hint = summaryConfigurationHint {
+                        Text(hint)
+                            .font(MuesliTheme.caption())
+                            .foregroundStyle(MuesliTheme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let onResummarize {
+                        Button(action: onResummarize) {
+                            Label("Generate Summary", systemImage: "sparkles")
+                                .font(MuesliTheme.headline())
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 42)
+                                .foregroundStyle(.white)
+                                .muesliProminentGlass(
+                                    RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                                    tint: MuesliTheme.accent
+                                )
+                        }
+                        .buttonStyle(MuesliPressableButtonStyle())
+                        .disabled(!canResummarize)
+                        .accessibilityIdentifier("meetingDetail.generateSummaryButton")
+                    }
+                }
+                .padding(MuesliTheme.spacing12)
+                .background(MuesliTheme.surfacePrimary)
+                .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var transcriptRetranscribeFooter: some View {
+        if hasRetainedAudio, let onRetranscribe {
+            Button(action: onRetranscribe) {
+                Label("Re-transcribe", systemImage: "waveform")
+                    .font(MuesliTheme.captionMedium())
+                    .foregroundStyle(MuesliTheme.accent)
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .muesliGlassButton(cornerRadius: MuesliTheme.cornerSmall, tint: MuesliTheme.accent)
+            }
+            .buttonStyle(MuesliPressableButtonStyle())
+            .disabled(!canRetranscribe)
+            .accessibilityIdentifier("meetingDetail.transcriptRetranscribeButton")
         }
     }
 
@@ -2312,10 +2636,16 @@ enum AudioWaveformSampler {
 
 private extension Transcript {
     var availableMeetingTabs: [MeetingContentTab] {
+        availableMeetingTabs(includingNotes: false)
+    }
+
+    func availableMeetingTabs(includingNotes: Bool) -> [MeetingContentTab] {
         MeetingContentTab.allCases.filter { tab in
             switch tab {
             case .notes:
-                return !(summaryText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                return includingNotes
+                    || !(summaryText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                    || summaryState == .failed
             case .speakers:
                 return !(speakerTranscript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             case .raw:

@@ -144,6 +144,22 @@ final class DictationCoordinator {
         UIApplication.shared.applicationState
     }
 
+    var resummarizingMeetingIDs: Set<UUID> = []
+    var retranscribingSessionIDs: Set<UUID> = []
+    var reprocessErrorBySessionID: [UUID: String] = [:]
+    @ObservationIgnored var resummarizeTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var retranscriptionTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var meetingSummarizerOverride: (
+        @Sendable (
+            _ transcript: String,
+            _ meetingTitle: String,
+            _ manualNotes: String?,
+            _ configuration: MeetingSummaryConfiguration
+        ) async throws -> MeetingSummaryResult
+    )?
+    @ObservationIgnored var retranscriptionOverride: (@Sendable (_ audioURL: URL) async throws -> DetailedTranscriptionResult)?
+    @ObservationIgnored var retranscriptionDiarizerOverride: (@Sendable (_ audioURL: URL) async throws -> [SpeakerDiarizationSegment])?
+
     var isKeyboardHandoffActive: Bool { keyboardSessionState.isKeyboardHandoffActive }
     var isKeyboardSessionArmed: Bool { keyboardSessionState.isArmed }
     var isModelPrewarmInProgress: Bool { modelPrewarmTask != nil }
@@ -3131,6 +3147,7 @@ final class DictationCoordinator {
             return true
         }
         if isWatchImportActive(sessionID) { return true }
+        if retranscribingSessionIDs.contains(sessionID) { return true }
         return voiceNoteLifecycleState.activeSessionID == sessionID
             && voiceNoteLifecycleState.isWorkActive
     }
@@ -3254,6 +3271,13 @@ final class DictationCoordinator {
     }
 
     func deleteDictation(_ result: DictationResult) async {
+        if let session = recordingSession(for: result),
+           retranscribingSessionIDs.contains(session.id)
+        {
+            clipboardStatusText = "Audio is in use"
+            clearClipboardStatusSoon()
+            return
+        }
         do {
             // The result is what history renders, so it goes first. If it
             // fails, nothing has been destroyed and the note is still whole and
@@ -3562,6 +3586,7 @@ final class DictationCoordinator {
         isTranscriptionModelReady && !isRecording && !hasMeetingRecordingInProgress
             && !voiceNoteLifecycleState.isWorkActive
             && activeWatchImportCaptureID == nil
+            && retranscribingSessionIDs.isEmpty
             && statusText != "Transcribing" && !isRemovingTranscriptionModel
     }
 
@@ -3762,7 +3787,9 @@ final class DictationCoordinator {
     func deleteMeeting(_ session: RecordingSession) -> Bool {
         guard !meetingLifecycleState.owns(sessionID: session.id),
               activeSession?.id != session.id,
-              activeWatchImportCaptureID != session.id
+              activeWatchImportCaptureID != session.id,
+              !retranscribingSessionIDs.contains(session.id),
+              !resummarizingMeetingIDs.contains(session.id)
         else {
             clipboardStatusText = "Stop or discard the active meeting first"
             clearClipboardStatusSoon()
@@ -3791,7 +3818,8 @@ final class DictationCoordinator {
     @discardableResult
     func deleteMeetingAudio(for session: RecordingSession) -> Bool {
         guard !meetingLifecycleState.owns(sessionID: session.id),
-              activeSession?.id != session.id
+              activeSession?.id != session.id,
+              !retranscribingSessionIDs.contains(session.id)
         else {
             clipboardStatusText = "Stop the active meeting before deleting its audio"
             clearClipboardStatusSoon()

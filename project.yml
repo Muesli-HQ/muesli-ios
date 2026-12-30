@@ -435,3 +435,21 @@ schemes:
       askForAppToLaunch: true
     archive:
       config: Release
+
+  MuesliWatch:
+    build:
+      targets:
+        MuesliWatch: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+  MuesliDevWatch:
+    build:
+      targets:
+        MuesliDevWatch: all
+    run:
+      config: MuesliDev
+    archive:
+      config: MuesliDev

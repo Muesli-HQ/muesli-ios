@@ -623,6 +623,7 @@ struct SettingsView: View {
             ModelCardButton(title: "Download", systemImage: "arrow.down.circle") {
                 coordinator.selectTinyASRPack(pack, activateModel: true)
             }
+            .disabled(!coordinator.canSwitchTinyASRPack)
             .accessibilityIdentifier("model.download.tinyasr")
         }
         if !isSelectedPack || isDownloaded {
@@ -636,6 +637,7 @@ struct SettingsView: View {
                             coordinator.selectTinyASRPack(pack, activateModel: true)
                         }
                     }
+                    .disabled(!coordinator.canSwitchTinyASRPack)
                     .accessibilityIdentifier("model.select.tinyasr")
                 }
                 if isDownloaded {

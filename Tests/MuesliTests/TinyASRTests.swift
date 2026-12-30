@@ -97,6 +97,7 @@ final class TinyASRTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let pack = try XCTUnwrap(AppTinyASRPackCatalog.pack(id: "ko"))
+        let spec = try XCTUnwrap(ModelDownloadSpec(model: .tinyASR, tinyASRPack: pack, repoRootOverride: tempDir))
         let rawPayloads: [(String, Data)] = [
             ("ko.tzf", Data("TZF-MOCK-MODEL-PAYLOAD-1234567890".utf8)),
             ("silero_vad.onnx", Data("ONNX-MOCK-VAD-PAYLOAD".utf8)),
@@ -110,43 +111,117 @@ final class TinyASRTests: XCTestCase {
             let gzData = try gzipCompress(plainData)
             let gzURL = tempDir.appendingPathComponent(gzName)
             try gzData.write(to: gzURL)
-            let gzSHA = sha256Hex(gzData)
             compressedFiles.append(ModelDownloadFile(
                 remotePath: "models/\(gzName)",
                 localPath: gzName,
                 remoteURL: URL(string: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/\(TinyASRPackCatalog.revision)/models/\(gzName)")!,
                 size: Int64(gzData.count),
                 model: .tinyASR,
-                sha256: gzSHA
+                sha256: sha256Hex(gzData)
             ))
         }
 
-        let spec = ModelDownloadSpec(
-            model: .tinyASR,
-            tinyASRPack: pack
-        )!
-        // Point unpack directly at tempDir via a local helper check on TinyASRGzip.
-        for (plainName, plainData) in rawPayloads {
-            let gzURL = tempDir.appendingPathComponent(plainName + ".gz")
-            let outURL = tempDir.appendingPathComponent(plainName)
-            let result = try TinyASRGzip.decompressFile(at: gzURL, to: outURL)
-            XCTAssertEqual(result.bytesWritten, Int64(plainData.count))
-            XCTAssertEqual(result.sha256, sha256Hex(plainData))
-            XCTAssertEqual(try Data(contentsOf: outURL), plainData)
-        }
-        try ModelDownloadManifest.validateCoverage(compressedFiles, spec: spec)
+        let downloadManifest = ModelDownloadManifest(
+            source: .huggingFace,
+            version: TinyASRPackCatalog.revision,
+            files: compressedFiles
+        )
+        try ModelDownloadManifest.validateCoverage(downloadManifest.files, spec: spec)
 
-        let installedFiles = rawPayloads.map { plainName, plainData in
-            ModelDownloadFile(
-                remotePath: "models/\(plainName).gz",
-                localPath: plainName,
-                remoteURL: URL(string: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/\(TinyASRPackCatalog.revision)/models/\(plainName).gz")!,
-                size: Int64(plainData.count),
-                model: .tinyASR,
-                sha256: sha256Hex(plainData)
-            )
+        // Call the production installer helper directly.
+        let installedManifest = try ModelBackgroundDownloadService.unpackTinyASRArtifacts(
+            manifest: downloadManifest,
+            spec: spec
+        )
+
+        // Before the receipt is written, TinyASR must NOT report as downloaded.
+        XCTAssertFalse(ModelBackgroundDownloadService.isModelDownloaded(spec: spec))
+
+        for (plainName, plainData) in rawPayloads {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent(plainName + ".gz").path))
+            let unpackedURL = tempDir.appendingPathComponent(plainName)
+            XCTAssertEqual(try Data(contentsOf: unpackedURL), plainData)
+            let record = try XCTUnwrap(installedManifest.files.first { $0.localPath == plainName })
+            XCTAssertEqual(record.size, Int64(plainData.count))
+            XCTAssertEqual(record.sha256, sha256Hex(plainData))
         }
-        try ModelDownloadManifest.validateInstalledCoverage(installedFiles, spec: spec)
+
+        // Interrupted-install recovery: calling unpack again when .gz files are already gone still succeeds.
+        let recoveredManifest = try ModelBackgroundDownloadService.unpackTinyASRArtifacts(
+            manifest: downloadManifest,
+            spec: spec
+        )
+        XCTAssertEqual(recoveredManifest.files.count, rawPayloads.count)
+
+        // Writing the receipt makes TinyASR report as downloaded.
+        try JSONEncoder().encode(installedManifest)
+            .write(to: tempDir.appendingPathComponent(".muesli-verified-manifest.json"), options: .atomic)
+        XCTAssertTrue(ModelBackgroundDownloadService.isModelDownloaded(spec: spec))
+    }
+
+    func testSpokenLanguageKeysKeepKurdishVariantsDistinctWhileGroupingScripts() {
+        let kurdish = TinyASRRuntime.distinctSpokenLanguageKeys(in: ["ku-Kurmanji", "ku-Sorani"])
+        XCTAssertEqual(kurdish, ["ku-kurmanji", "ku-sorani"])
+
+        let chinese = TinyASRRuntime.distinctSpokenLanguageKeys(in: ["zh-Hans", "zh-Hant"])
+        XCTAssertEqual(chinese, ["zh"])
+
+        let arabic = TinyASRRuntime.distinctSpokenLanguageKeys(in: ["ar", "ar-EG", "ar-Gulf"])
+        XCTAssertEqual(arabic, ["ar"])
+
+        let hindiPack = TinyASRRuntime.distinctSpokenLanguageKeys(in: ["hi", "hi-Deva", "mr", "mr-Deva", "ur"])
+        XCTAssertEqual(hindiPack, ["hi", "mr", "ur"])
+    }
+
+    func testPreferredLanguagePreservesScriptAndDialectSubtags() {
+        XCTAssertEqual(
+            TinyASRRuntime.preferredLanguage(from: ["zh-Hans", "zh-Hant"], preferredLocales: ["zh-Hant-TW"]),
+            "zh-Hant"
+        )
+        XCTAssertEqual(
+            TinyASRRuntime.preferredLanguage(from: ["zh-Hans", "zh-Hant"], preferredLocales: ["zh-Hans-CN"]),
+            "zh-Hans"
+        )
+        XCTAssertEqual(
+            TinyASRRuntime.preferredLanguage(from: ["bg", "sr", "sr_latn", "hr"], preferredLocales: ["sr-Latn-RS"]),
+            "sr_latn"
+        )
+        XCTAssertEqual(
+            TinyASRRuntime.preferredLanguage(from: ["uz-Latn", "uz-Latin-Russian", "uz-Cyrl"], preferredLocales: ["uz-Cyrl-UZ"]),
+            "uz-Cyrl"
+        )
+        XCTAssertEqual(
+            TinyASRRuntime.preferredLanguage(from: ["ku-Kurmanji", "ku-Sorani"], preferredLocales: ["ckb-IQ"]),
+            "ku-Sorani"
+        )
+    }
+
+    func testTinyASRTimedTokensPreserveWordBoundariesAndSpeakerSeparationInMeetings() {
+        let words: [TinyASRWord] = [
+            TinyASRWord(text: "Hello,", start: 0.1, end: 0.4, join: false),
+            TinyASRWord(text: "world.", start: 0.5, end: 0.9, join: false),
+            TinyASRWord(text: "\n\n", start: 0.9, end: 0.9, join: true),
+            TinyASRWord(text: "Next", start: 2.0, end: 2.3, join: true),
+            TinyASRWord(text: "speaker.", start: 2.4, end: 2.8, join: false),
+        ]
+        let tokens = FluidAudioTranscriptionEngine.timedTokens(from: words)
+        let speakers = [
+            SpeakerDiarizationSegment(speakerID: "s1", startTime: 0.0, endTime: 1.5, qualityScore: 1.0),
+            SpeakerDiarizationSegment(speakerID: "s2", startTime: 1.6, endTime: 3.2, qualityScore: 1.0),
+        ]
+        let formatted = MeetingTranscriptFormatter.speakerTranscript(
+            transcription: DetailedTranscriptionResult(
+                text: "Hello, world.\n\nNext speaker.",
+                duration: 3.2,
+                tokens: tokens
+            ),
+            diarizationSegments: speakers,
+            meetingStart: Date(timeIntervalSince1970: 0)
+        )
+        XCTAssertTrue(formatted.contains("Speaker 1"), "Unexpected formatted transcript: \(formatted)")
+        XCTAssertTrue(formatted.contains("Hello, world."), "Unexpected formatted transcript: \(formatted)")
+        XCTAssertTrue(formatted.contains("Speaker 2"), "Unexpected formatted transcript: \(formatted)")
+        XCTAssertTrue(formatted.contains("Next speaker."), "Unexpected formatted transcript: \(formatted)")
     }
 
     func testTinyASREventParsingAndTextFormattingRespectsJoinAndParagraphs() {

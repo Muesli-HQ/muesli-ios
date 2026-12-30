@@ -137,29 +137,61 @@ public final class TinyASRRuntime: @unchecked Sendable {
     public func preferredLanguage(
         preferredLocales: [String] = Locale.preferredLanguages
     ) -> String {
+        Self.preferredLanguage(from: languages, preferredLocales: preferredLocales)
+    }
+
+    /// Selects the closest language/script code in `availableLanguages` for `preferredLocales`,
+    /// preserving script subtags (e.g. `zh-Hant-TW` → `zh-Hant`, `sr-Latn-RS` → `sr_latn`)
+    /// before falling back to base language codes.
+    public static func preferredLanguage(
+        from availableLanguages: [String],
+        preferredLocales: [String] = Locale.preferredLanguages
+    ) -> String {
+        guard !availableLanguages.isEmpty else { return "" }
+        let normalizedAvailable = availableLanguages.map {
+            ($0, $0.replacingOccurrences(of: "_", with: "-").lowercased())
+        }
+
         for rawLocale in preferredLocales {
             let normalized = rawLocale.replacingOccurrences(of: "_", with: "-").lowercased()
-            if let exact = languages.first(where: { $0.replacingOccurrences(of: "_", with: "-").lowercased() == normalized }) {
-                return exact
+            if let exact = normalizedAvailable.first(where: { $0.1 == normalized }) {
+                return exact.0
             }
-            let base = Self.baseLanguageCode(of: normalized)
-            if let matched = languages.first(where: { Self.baseLanguageCode(of: $0) == base }) {
-                return matched
+
+            let components = Locale.Components(identifier: rawLocale)
+            let lang = components.languageComponents.languageCode?.identifier.lowercased()
+                ?? baseLanguageCode(of: normalized)
+            if let script = components.languageComponents.script?.identifier.lowercased(), !script.isEmpty {
+                let langScript = "\(lang)-\(script)"
+                if let scriptMatch = normalizedAvailable.first(where: { $0.1 == langScript }) {
+                    return scriptMatch.0
+                }
             }
-            if base == "nb" || base == "nn" {
-                if let norwegian = languages.first(where: {
+
+            if lang == "nb" || lang == "nn" {
+                if let norwegian = availableLanguages.first(where: {
                     let lc = $0.lowercased()
-                    return base == "nn" ? lc.contains("nynorsk") : lc.contains("bokm")
+                    return lang == "nn" ? lc.contains("nynorsk") : lc.contains("bokm")
                 }) {
                     return norwegian
                 }
             }
+            if lang == "kmr", let kurmanji = normalizedAvailable.first(where: { $0.1 == "ku-kurmanji" }) {
+                return kurmanji.0
+            }
+            if lang == "ckb", let sorani = normalizedAvailable.first(where: { $0.1 == "ku-sorani" }) {
+                return sorani.0
+            }
+
+            if let matched = availableLanguages.first(where: { baseLanguageCode(of: $0) == lang }) {
+                return matched
+            }
         }
-        return languages[0]
+        return availableLanguages[0]
     }
 
     /// Detects the spoken language among this model's languages (or `candidates`) using `tinylid`.
-    /// When the model only has one language, returns it immediately without running LID.
+    /// When the model only has one spoken language class, returns it immediately without running LID.
     public func detectLanguage(
         samples: [Float],
         candidates: [String]? = nil,
@@ -169,7 +201,7 @@ public final class TinyASRRuntime: @unchecked Sendable {
         let defaultCode = fallback.flatMap { resolvedLanguageCode($0) } ?? preferredLanguage()
 
         guard allowed.count > 1,
-              Self.distinctBaseLanguages(in: allowed).count > 1,
+              Self.distinctSpokenLanguageKeys(in: allowed).count > 1,
               let lid,
               !samples.isEmpty else {
             return TinyASRLanguageDetection(code: defaultCode, probability: 1.0, didDetectSpeech: !samples.isEmpty)
@@ -313,8 +345,20 @@ public final class TinyASRRuntime: @unchecked Sendable {
         return lower.split(separator: "-").first.map(String.init) ?? lower
     }
 
-    static func distinctBaseLanguages(in codes: [String]) -> Set<String> {
-        Set(codes.map { baseLanguageCode(of: $0) })
+    /// Spoken-language identity used by TinyLID. Script-only or dialect variants
+    /// (such as `zh-Hans`/`zh-Hant`, `sr`/`sr_latn`, `uz-Latn`/`uz-Cyrl`, `ar-*`)
+    /// share one spoken identity, while distinct spoken classes under a shared ISO
+    /// prefix (`ku-Kurmanji` vs `ku-Sorani`, per `tinylid.h`) stay separate.
+    public static func spokenLanguageKey(of code: String) -> String {
+        let lower = code.replacingOccurrences(of: "_", with: "-").lowercased()
+        if lower == "ku-kurmanji" || lower == "ku-sorani" {
+            return lower
+        }
+        return baseLanguageCode(of: lower)
+    }
+
+    public static func distinctSpokenLanguageKeys(in codes: [String]) -> Set<String> {
+        Set(codes.map { spokenLanguageKey(of: $0) })
     }
 
     fileprivate static func extractCString(_ buffer: [CChar]) -> String {
@@ -351,6 +395,7 @@ public final class TinyASRRuntime: @unchecked Sendable {
 /// Thread-safe via an internal lock; holds a strong reference to `TinyASRRuntime`.
 public final class TinyASRStreamingSession: @unchecked Sendable {
     private static let lidMinimumSamples = TinyASRRuntime.sampleRate * 2 // 2.0 s
+    private static let lidRetryStepSamples = TinyASRRuntime.sampleRate * 4 / 5 // 0.8 s between retries
     private static let lidMaximumBufferSamples = TinyASRRuntime.sampleRate * 4 // 4.0 s
     private static let lidFinishMinimumSamples = TinyASRRuntime.sampleRate / 2 // 0.5 s
     private static let lidSwitchThreshold: Float = 0.72
@@ -371,6 +416,7 @@ public final class TinyASRStreamingSession: @unchecked Sendable {
     // Bounded opening buffer used only when auto-detecting language across a multi-language pack.
     private var autoDetectBuffer: [Float]?
     private var autoDetectLocked: Bool
+    private var lastLIDCheckSamples = 0
 
     fileprivate init(
         runtime: TinyASRRuntime,
@@ -392,7 +438,7 @@ public final class TinyASRStreamingSession: @unchecked Sendable {
         } else {
             initialLang = runtime.preferredLanguage()
             shouldAutoDetect = runtime.hasLanguageIdentifier
-                && TinyASRRuntime.distinctBaseLanguages(in: runtime.languages).count > 1
+                && TinyASRRuntime.distinctSpokenLanguageKeys(in: runtime.languages).count > 1
         }
 
         self.currentLanguage = initialLang
@@ -444,13 +490,19 @@ public final class TinyASRStreamingSession: @unchecked Sendable {
         if !autoDetectLocked,
            let buffered = autoDetectBuffer,
            buffered.count >= Self.lidMinimumSamples {
-            let switchedEvents = attemptLanguageSwitchLocked(
-                buffered: buffered,
-                threshold: Self.lidSwitchThreshold,
-                forceLock: buffered.count >= Self.lidMaximumBufferSamples
-            )
-            if let switchedEvents {
-                events = switchedEvents
+            let reachedLimit = buffered.count >= Self.lidMaximumBufferSamples
+            let readyForRetry = lastLIDCheckSamples == 0
+                || (buffered.count - lastLIDCheckSamples) >= Self.lidRetryStepSamples
+            if reachedLimit || readyForRetry {
+                lastLIDCheckSamples = buffered.count
+                let switchedEvents = attemptLanguageSwitchLocked(
+                    buffered: buffered,
+                    threshold: Self.lidSwitchThreshold,
+                    forceLock: reachedLimit
+                )
+                if let switchedEvents {
+                    events = switchedEvents
+                }
             }
         }
 
@@ -463,7 +515,7 @@ public final class TinyASRStreamingSession: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        guard !isFinished, let activeSession = session else {
+        guard !isFinished, session != nil else {
             let all = committedWords + openWords + tailWords
             return TinyASRTranscription(
                 text: TinyASRTextFormatting.format(all),
@@ -472,7 +524,8 @@ public final class TinyASRStreamingSession: @unchecked Sendable {
             )
         }
 
-        // For short recordings (<2 s) on a multi-language pack, run LID once before finalizing.
+        // For short recordings (<2 s) or low-confidence openings on a multi-language pack,
+        // run LID once before finalizing.
         if !autoDetectLocked,
            let buffered = autoDetectBuffer,
            buffered.count >= Self.lidFinishMinimumSamples {
@@ -482,9 +535,6 @@ public final class TinyASRStreamingSession: @unchecked Sendable {
         autoDetectLocked = true
 
         if let currentSession = session, let rawPtr = tinyasr_session_finish(currentSession) {
-            let events = TinyASRTextFormatting.parseEvents(json: String(cString: rawPtr))
-            applyEventsLocked(events)
-        } else if let rawPtr = tinyasr_session_finish(activeSession) {
             let events = TinyASRTextFormatting.parseEvents(json: String(cString: rawPtr))
             applyEventsLocked(events)
         }
@@ -516,17 +566,14 @@ public final class TinyASRStreamingSession: @unchecked Sendable {
         forceLock: Bool
     ) -> [TinyASREvent]? {
         let detection = runtime.detectLanguage(samples: buffered, fallback: currentLanguage)
-        if detection.didDetectSpeech {
-            autoDetectLocked = true
-            autoDetectBuffer = nil
-        } else if forceLock {
+        let isConfident = detection.didDetectSpeech && detection.probability >= threshold
+        if isConfident || forceLock {
             autoDetectLocked = true
             autoDetectBuffer = nil
         }
 
-        guard detection.didDetectSpeech,
-              detection.probability >= threshold,
-              TinyASRRuntime.baseLanguageCode(of: detection.code) != TinyASRRuntime.baseLanguageCode(of: currentLanguage),
+        guard isConfident,
+              TinyASRRuntime.spokenLanguageKey(of: detection.code) != TinyASRRuntime.spokenLanguageKey(of: currentLanguage),
               let replacement = try? Self.createCSession(
                 runtime: runtime,
                 language: detection.code,

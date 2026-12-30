@@ -499,6 +499,10 @@ actor KeyboardWhisper {
 /// Runs TinyASR (INT4 CPU SIMD) inside the keyboard extension, supporting both
 /// live streaming with full-context re-decoding and buffered file transcription.
 private final class KeyboardTinyASR: @unchecked Sendable {
+    /// Bounds queued audio to at most 10 s (~640 KB) so a slow device cannot accumulate
+    /// an unbounded backlog of `queue.async` audio buffers inside the keyboard process.
+    private static let maxPendingSamples = TinyASRRuntime.sampleRate * 10
+
     private let runtime: TinyASRRuntime
     private let packID: String?
     private let queue = DispatchQueue(label: "com.phequals7.muesli.keyboard.tinyasr", qos: .userInitiated)
@@ -507,6 +511,9 @@ private final class KeyboardTinyASR: @unchecked Sendable {
     private var sessionGeneration: UInt64 = 0
     private var lastEmittedPartial = ""
     private var onPartialCallback: (@MainActor (String) -> Void)?
+    private var pendingSamples: [Float] = []
+    private var isDrainScheduled = false
+    private var didLogQueueCap = false
 
     init(runtime: TinyASRRuntime, packID: String?) {
         self.runtime = runtime
@@ -526,43 +533,82 @@ private final class KeyboardTinyASR: @unchecked Sendable {
         ) else {
             return false
         }
-        lock.lock()
-        sessionGeneration &+= 1
-        activeSession = session
-        lastEmittedPartial = ""
-        onPartialCallback = onPartial
-        lock.unlock()
+        lock.withLock {
+            sessionGeneration &+= 1
+            activeSession = session
+            lastEmittedPartial = ""
+            onPartialCallback = onPartial
+            pendingSamples.removeAll(keepingCapacity: false)
+            isDrainScheduled = false
+            didLogQueueCap = false
+        }
         return true
     }
 
     func appendStreamingSamples(_ samples: [Float]) {
         guard !samples.isEmpty else { return }
-        lock.lock()
-        let generation = sessionGeneration
-        let session = activeSession
-        lock.unlock()
-        guard let session else { return }
-
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let stillActive = self.sessionGeneration == generation && self.activeSession === session
-            self.lock.unlock()
-            guard stillActive else { return }
-
-            let update = session.push(samples)
-            guard !update.text.isEmpty else { return }
-
-            self.lock.lock()
-            guard self.sessionGeneration == generation, update.text != self.lastEmittedPartial else {
-                self.lock.unlock()
-                return
+        let work: (shouldSchedule: Bool, generation: UInt64, session: TinyASRStreamingSession, hitCap: Bool)? = lock.withLock {
+            guard let session = activeSession else { return nil }
+            let room = Self.maxPendingSamples - pendingSamples.count
+            var hitCap = false
+            if room > 0 {
+                if samples.count <= room {
+                    pendingSamples.append(contentsOf: samples)
+                } else {
+                    pendingSamples.append(contentsOf: samples.prefix(room))
+                    hitCap = !didLogQueueCap
+                    didLogQueueCap = true
+                }
+            } else {
+                hitCap = !didLogQueueCap
+                didLogQueueCap = true
             }
-            self.lastEmittedPartial = update.text
-            let callback = self.onPartialCallback
-            self.lock.unlock()
+            if isDrainScheduled {
+                return hitCap ? (false, sessionGeneration, session, true) : nil
+            }
+            isDrainScheduled = true
+            return (true, sessionGeneration, session, hitCap)
+        }
+        guard let work else { return }
+        if work.hitCap {
+            KeyboardDiagnosticsLog.record("tinyasr.streamQueueCapped", [
+                "maxSeconds": String(Self.maxPendingSamples / TinyASRRuntime.sampleRate)
+            ])
+        }
+        guard work.shouldSchedule else { return }
+        queue.async { [weak self] in
+            self?.drainPendingSamples(generation: work.generation, session: work.session)
+        }
+    }
 
-            if let callback {
+    private func drainPendingSamples(generation: UInt64, session: TinyASRStreamingSession) {
+        while true {
+            let batch: [Float]? = lock.withLock {
+                guard sessionGeneration == generation, activeSession === session else {
+                    isDrainScheduled = false
+                    return nil
+                }
+                guard !pendingSamples.isEmpty else {
+                    isDrainScheduled = false
+                    return nil
+                }
+                let next = pendingSamples
+                pendingSamples.removeAll(keepingCapacity: true)
+                return next
+            }
+            guard let batch else { return }
+
+            let update = session.push(batch)
+            let callbackToCall: (@MainActor (String) -> Void)? = lock.withLock {
+                guard sessionGeneration == generation,
+                      activeSession === session,
+                      update.text != lastEmittedPartial else {
+                    return nil
+                }
+                lastEmittedPartial = update.text
+                return onPartialCallback
+            }
+            if let callback = callbackToCall {
                 let text = update.text
                 Task { @MainActor in callback(text) }
             }
@@ -579,15 +625,32 @@ private final class KeyboardTinyASR: @unchecked Sendable {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                self.lock.lock()
-                let stillActive = self.sessionGeneration == generation && self.activeSession === session
-                if stillActive {
-                    self.activeSession = nil
-                    self.onPartialCallback = nil
-                    self.lastEmittedPartial = ""
+                let remaining: [Float]? = self.lock.withLock {
+                    guard self.sessionGeneration == generation, self.activeSession === session else {
+                        return nil
+                    }
+                    let leftover = self.pendingSamples
+                    self.pendingSamples.removeAll(keepingCapacity: false)
+                    self.isDrainScheduled = false
+                    return leftover
                 }
-                self.lock.unlock()
+                guard let remaining else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if !remaining.isEmpty {
+                    _ = session.push(remaining)
+                }
 
+                let stillActive: Bool = self.lock.withLock {
+                    let active = self.sessionGeneration == generation && self.activeSession === session
+                    if active {
+                        self.activeSession = nil
+                        self.onPartialCallback = nil
+                        self.lastEmittedPartial = ""
+                    }
+                    return active
+                }
                 guard stillActive else {
                     continuation.resume(throwing: CancellationError())
                     return
@@ -599,12 +662,14 @@ private final class KeyboardTinyASR: @unchecked Sendable {
     }
 
     func cancelStreamingSession() {
-        lock.lock()
-        sessionGeneration &+= 1
-        activeSession = nil
-        onPartialCallback = nil
-        lastEmittedPartial = ""
-        lock.unlock()
+        lock.withLock {
+            sessionGeneration &+= 1
+            activeSession = nil
+            onPartialCallback = nil
+            lastEmittedPartial = ""
+            pendingSamples.removeAll(keepingCapacity: false)
+            isDrainScheduled = false
+        }
     }
 
     func transcribe(_ samples: [Float]) async throws -> String {

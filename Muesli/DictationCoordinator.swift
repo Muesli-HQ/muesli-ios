@@ -4318,9 +4318,17 @@ final class DictationCoordinator {
         selectedTranscriptionModel = model
     }
 
+    var canSwitchTinyASRPack: Bool {
+        canRemoveInactiveModels
+    }
+
     /// Selects a TinyASR regional language pack, optionally activating and preparing TinyASR.
     func selectTinyASRPack(_ pack: TinyASRPack, activateModel: Bool = true) {
         let packChanged = selectedTinyASRPack.id != pack.id
+        // Never tear down or retarget an in-progress recording or transcription.
+        if !canSwitchTinyASRPack, (packChanged || activateModel) {
+            return
+        }
         TinyASRPreferences.setSelectedPack(pack)
         selectedTinyASRPack = pack
         UserDefaults.standard.removeObject(
@@ -4391,7 +4399,8 @@ final class DictationCoordinator {
             try ModelBackgroundDownloadService.removeTinyASRPack(pack)
         }.value
 
-        if isActivePack {
+        // Recheck after the async delete in case the user picked another pack or model meanwhile.
+        if selectedTranscriptionModel == .tinyASR && selectedTinyASRPack.id == pack.id {
             UserDefaults.standard.set(
                 LocalTranscriptionModel.tinyASR.rawValue,
                 forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey

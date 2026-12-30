@@ -515,7 +515,12 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
 
     private static func validateReceiptIfPresent(at directory: URL, spec: ModelDownloadSpec) -> Bool {
         let receipt = directory.appendingPathComponent(".muesli-verified-manifest.json")
-        guard FileManager.default.fileExists(atPath: receipt.path) else { return true }
+        guard FileManager.default.fileExists(atPath: receipt.path) else {
+            // TinyASR unpacks gzip archives in place before writing its verified receipt,
+            // so a missing receipt means installation is incomplete. Legacy models keep
+            // missing-receipt compatibility for pre-manifest downloads.
+            return spec.model != .tinyASR
+        }
         guard let data = try? Data(contentsOf: receipt),
               let manifest = try? JSONDecoder().decode(ModelDownloadManifest.self, from: data),
               (try? ModelDownloadManifest.validateInstalledCoverage(manifest.files, spec: spec)) != nil,
@@ -774,7 +779,7 @@ struct ModelDownloadSpec: Sendable {
     let installedSupportingFiles: Set<String>
     let repoRoot: URL
 
-    init?(model: LocalTranscriptionModel, tinyASRPack: TinyASRPack? = nil) {
+    init?(model: LocalTranscriptionModel, tinyASRPack: TinyASRPack? = nil, repoRootOverride: URL? = nil) {
         self.model = model
         self.tinyASRPack = model == .tinyASR ? (tinyASRPack ?? TinyASRPreferences.selectedPack()) : nil
         let fluidAudioModelsRoot = FileManager.default.urls(
@@ -793,7 +798,7 @@ struct ModelDownloadSpec: Sendable {
             requiredModels = []
             requiredSupportingFiles = pack.compressedFiles
             installedSupportingFiles = pack.installedFiles
-            repoRoot = ModelBackgroundDownloadService.storageDirectory(forTinyASRPack: pack)
+            repoRoot = repoRootOverride ?? ModelBackgroundDownloadService.storageDirectory(forTinyASRPack: pack)
         case .parakeetUnified:
             remotePath = "FluidInference/parakeet-unified-en-0.6b-coreml"
             subPath = nil

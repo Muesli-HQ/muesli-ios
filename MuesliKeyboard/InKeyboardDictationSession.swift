@@ -483,9 +483,10 @@ final class InKeyboardDictationSession: InKeyboardDictating {
     }
 
     /// Finalizes a native live streaming session (e.g. TinyASR) and delivers its
-    /// full-context second-pass transcript.
+    /// full-context second-pass transcript. Keeps `isModelStreamingActive` set until
+    /// completion or `reset()` so cancelling mid-finalization also cancels the native
+    /// streaming session instead of letting a queued finish run.
     private func finishStreamingWithModel(_ model: any InKeyboardModelTranscribing) {
-        isModelStreamingActive = false
         let generation = generation
         let fallbackPartial = latestStreamingPartial.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallbackEngine = model.engineIdentifier ?? Self.engineIdentifier
@@ -497,15 +498,14 @@ final class InKeyboardDictationSession: InKeyboardDictating {
                 result = .failure(error)
             }
             guard let self, self.generation == generation, !Task.isCancelled else { return }
+            self.isModelStreamingActive = false
             self.modelTranscriptionTask = nil
             switch result {
             case .success(let output):
+                // Honor an empty final transcript (e.g. retracted noise/silence) instead of
+                // pasting an earlier partial that the second pass retracted.
                 let trimmed = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    self.complete(with: trimmed, engine: output.engineIdentifier)
-                } else {
-                    self.complete(with: fallbackPartial, engine: output.engineIdentifier)
-                }
+                self.complete(with: trimmed, engine: output.engineIdentifier)
             case .failure(let error):
                 KeyboardDiagnosticsLog.record("inline.modelFailed", [
                     "reason": String(String(describing: error).prefix(48))

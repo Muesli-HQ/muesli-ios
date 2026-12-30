@@ -1165,15 +1165,35 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         return DetailedTranscriptionResult(
             text: result.text.trimmingCharacters(in: .whitespacesAndNewlines),
             duration: Double(samples.count) / Double(TinyASRRuntime.sampleRate),
-            tokens: result.words.map {
-                TimedTranscriptToken(
-                    token: $0.text,
-                    startTime: $0.start,
-                    endTime: $0.end,
-                    confidence: 1.0
-                )
-            }
+            tokens: Self.timedTokens(from: result.words)
         )
+    }
+
+    /// Converts TinyASR word outputs into `TimedTranscriptToken`s matching
+    /// `MeetingTranscriptFormatter`'s leading-whitespace word-boundary contract.
+    /// Paragraph/line break tokens are omitted and force a word boundary on the next word;
+    /// joined sub-word units (e.g. CJK characters, Khmer syllables) omit the leading space.
+    nonisolated static func timedTokens(from words: [TinyASRWord]) -> [TimedTranscriptToken] {
+        var tokens: [TimedTranscriptToken] = []
+        tokens.reserveCapacity(words.count)
+        var forceNewWord = true
+
+        for word in words {
+            let trimmed = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                forceNewWord = true
+                continue
+            }
+            let tokenText = (!word.join || forceNewWord) ? " \(word.text)" : word.text
+            tokens.append(TimedTranscriptToken(
+                token: tokenText,
+                startTime: word.start,
+                endTime: word.end,
+                confidence: 1.0
+            ))
+            forceNewWord = false
+        }
+        return tokens
     }
 
     private nonisolated static func tinyASRCustomDictionaryContext() -> TinyASRContext? {

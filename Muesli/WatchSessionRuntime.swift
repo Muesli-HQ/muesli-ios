@@ -21,6 +21,7 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
     private var isActivated = false
     private var purgedCaptureIDs: Set<UUID> = []
     private var persistedSegmentIndicesByCaptureID: [UUID: Set<Int>] = [:]
+    private var jobRevisionsByCaptureID: [UUID: Int64] = [:]
 
     private var _onStaged: (@Sendable (UUID) -> Void)?
     private var _onWatchStateChanged: (@Sendable (_ isPaired: Bool, _ isWatchAppInstalled: Bool, _ isReachable: Bool) -> Void)?
@@ -63,6 +64,7 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
 
         let loaded = Self.loadPersistedJobs(from: store)
         self.persistedSegmentIndicesByCaptureID = loaded.persistedSegmentIndices
+        self.jobRevisionsByCaptureID = loaded.jobRevisions
         let box = WeakRuntimeBox()
         self.importSession = WatchImportSession(
             jobs: loaded.jobs,
@@ -80,7 +82,7 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
                 if let runtime = box.value {
                     return runtime.persistJob(job)
                 }
-                return Self.persistJob(job, alreadyPersistedIndices: [], to: store) != nil
+                return Self.persistJob(job, revision: 1, alreadyPersistedIndices: [], to: store) != nil
             },
             onResult: { _ in },
             onStaged: { captureID in
@@ -137,6 +139,7 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
         withLock {
             _ = purgedCaptureIDs.insert(captureID)
             persistedSegmentIndicesByCaptureID.removeValue(forKey: captureID)
+            jobRevisionsByCaptureID.removeValue(forKey: captureID)
         }
         try? store.deleteWatchImportJob(captureID: captureID)
         try? store.deleteWatchStagingDirectory(captureID: captureID)
@@ -276,19 +279,23 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
     }
 
     private func persistJob(_ job: WatchImportJob) -> Bool {
-        let alreadyPersisted = withLock {
-            persistedSegmentIndicesByCaptureID[job.captureID] ?? []
+        let (alreadyPersisted, nextRevision): (Set<Int>, Int64) = withLock {
+            let persisted = persistedSegmentIndicesByCaptureID[job.captureID] ?? []
+            let currentRevision = jobRevisionsByCaptureID[job.captureID] ?? 0
+            return (persisted, currentRevision + 1)
         }
         guard let newlyPersistedIndices = Self.persistJob(
             job,
+            revision: nextRevision,
             alreadyPersistedIndices: alreadyPersisted,
             to: store
         ) else {
             return false
         }
-        if !newlyPersistedIndices.isEmpty {
-            withLock {
-                guard !purgedCaptureIDs.contains(job.captureID) else { return }
+        withLock {
+            guard !purgedCaptureIDs.contains(job.captureID) else { return }
+            jobRevisionsByCaptureID[job.captureID] = nextRevision
+            if !newlyPersistedIndices.isEmpty {
                 persistedSegmentIndicesByCaptureID[job.captureID, default: []]
                     .formUnion(newlyPersistedIndices)
             }
@@ -298,6 +305,7 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
 
     private static func persistJob(
         _ job: WatchImportJob,
+        revision: Int64,
         alreadyPersistedIndices: Set<Int>,
         to store: SharedStore
     ) -> [Int]? {
@@ -316,6 +324,7 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
                 resultPayload: resultPayload,
                 failureReason: job.failureReason,
                 updatedAt: job.updatedAt,
+                revision: revision,
                 payload: payload
             )
             let newSegments = try job.verifiedSegments
@@ -333,7 +342,9 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
                         verifiedAt: job.updatedAt
                     )
                 }
-            try store.saveWatchImportJobAndSegments(persistedJob, segments: newSegments)
+            guard try store.saveWatchImportJobAndSegments(persistedJob, segments: newSegments) else {
+                return nil
+            }
             return newSegments.map(\.segmentIndex)
         } catch {
             return nil
@@ -342,11 +353,17 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
 
     private static func loadPersistedJobs(
         from store: SharedStore
-    ) -> (jobs: [UUID: WatchImportJob], persistedSegmentIndices: [UUID: Set<Int>]) {
-        guard let rows = try? store.watchImportJobs() else { return ([:], [:]) }
+    ) -> (
+        jobs: [UUID: WatchImportJob],
+        persistedSegmentIndices: [UUID: Set<Int>],
+        jobRevisions: [UUID: Int64]
+    ) {
+        guard let rows = try? store.watchImportJobs() else { return ([:], [:], [:]) }
         var jobs: [UUID: WatchImportJob] = [:]
         var persistedSegmentIndices: [UUID: Set<Int>] = [:]
+        var jobRevisions: [UUID: Int64] = [:]
         for row in rows {
+            jobRevisions[row.captureID] = row.revision
             var job: WatchImportJob
             if !row.payload.isEmpty,
                let decoded = try? WatchCoders.decoder.decode(WatchImportJob.self, from: row.payload) {
@@ -385,7 +402,7 @@ final class WatchSessionRuntime: NSObject, @unchecked Sendable {
             }
             jobs[row.captureID] = job
         }
-        return (jobs, persistedSegmentIndices)
+        return (jobs, persistedSegmentIndices, jobRevisions)
     }
 
     private func withLock<T>(_ body: () -> T) -> T {

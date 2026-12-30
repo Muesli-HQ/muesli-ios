@@ -995,6 +995,7 @@ struct PersistedWatchImportJob: Codable, Sendable, Equatable, Identifiable {
     var resultPayload: Data?
     var failureReason: String?
     var updatedAt: Date
+    var revision: Int64
     var payload: Data
 
     var id: UUID { captureID }
@@ -1010,6 +1011,7 @@ struct PersistedWatchImportJob: Codable, Sendable, Equatable, Identifiable {
         resultPayload: Data? = nil,
         failureReason: String? = nil,
         updatedAt: Date = .now,
+        revision: Int64 = 0,
         payload: Data = Data()
     ) {
         self.captureID = captureID
@@ -1022,6 +1024,7 @@ struct PersistedWatchImportJob: Codable, Sendable, Equatable, Identifiable {
         self.resultPayload = resultPayload
         self.failureReason = failureReason
         self.updatedAt = updatedAt
+        self.revision = revision
         self.payload = payload
     }
 }

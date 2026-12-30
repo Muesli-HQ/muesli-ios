@@ -641,6 +641,8 @@ struct DictationView: View {
                                     // appears here; deleting it underneath the
                                     // recorder would fail the work in flight.
                                     canDelete: !coordinator.isCapturingVoiceNote(sessionID: session.id),
+                                    hasRecoverableAudio: session.audioFileName != nil
+                                        || coordinator.hasStagedWatchAudioForRetry(captureID: session.id),
                                     canRetry: (coordinator.canRetrySavedVoiceNote && session.canRetryVoiceNoteTranscription)
                                         || coordinator.canRetryFailedWatchImport(captureID: session.id),
                                     action: { coordinator.recoverVoiceNoteFromDashboard(session) },
@@ -1081,14 +1083,11 @@ private struct WatchSyncingVoiceNoteRow: View {
 private struct RecoverableVoiceNoteRow: View {
     let session: RecordingSession
     let canDelete: Bool
+    let hasRecoverableAudio: Bool
     let canRetry: Bool
     let action: () -> Void
     let onDelete: () -> Void
     @State private var isConfirmingDelete = false
-
-    private var hasRecoverableAudio: Bool {
-        session.audioFileName != nil || canRetry
-    }
 
     private var deleteMessage: String {
         !hasRecoverableAudio

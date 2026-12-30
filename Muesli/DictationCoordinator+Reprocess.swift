@@ -114,7 +114,8 @@ extension DictationCoordinator {
                 try Task.checkCancellation()
 
                 guard var latestSession = try? self.store.activeRecordingSession(id: sessionID),
-                      let latestTranscript = try? self.store.transcript(for: sessionID)
+                      let latestTranscript = try? self.store.transcript(for: sessionID),
+                      Self.preferredSummarySource(for: latestTranscript) == summarySource
                 else { return }
 
                 let updatedTranscript = Transcript(
@@ -153,7 +154,9 @@ extension DictationCoordinator {
             } catch is CancellationError {
                 return
             } catch {
-                guard let latestTranscript = try? self.store.transcript(for: sessionID) else { return }
+                guard let latestTranscript = try? self.store.transcript(for: sessionID),
+                      Self.preferredSummarySource(for: latestTranscript) == summarySource
+                else { return }
                 let preservedSummaryText: String? = Self.hasValidMeetingSummary(latestTranscript)
                     ? latestTranscript.summaryText
                     : nil
@@ -262,6 +265,7 @@ extension DictationCoordinator {
                     throw ReprocessError.audioUnavailable
                 }
                 let detailed = try await self.transcribeRetainedAudio(audioURL: audioURL)
+                let usedEngineID = self.retranscriptionOverride == nil ? self.engine.identifier : "retranscribe-test-engine"
                 let text = self.postProcessTranscript(detailed.text)
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw ReprocessError.emptyTranscript
@@ -364,13 +368,12 @@ extension DictationCoordinator {
                     return
                 }
                 let latestTranscript = try? self.store.transcript(for: sessionID)
-                let engineID = self.retranscriptionOverride == nil ? self.engine.identifier : "retranscribe-test-engine"
                 let updatedTranscript = Transcript(
                     id: latestTranscript?.id ?? previousTranscript?.id ?? UUID(),
                     sessionID: sessionID,
                     text: text,
                     createdAt: latestTranscript?.createdAt ?? previousTranscript?.createdAt ?? freshSession.createdAt,
-                    engineIdentifier: engineID,
+                    engineIdentifier: usedEngineID,
                     speakerTranscript: speakerTranscript,
                     summaryText: summaryText,
                     diarizationState: diarizationState,
@@ -388,7 +391,7 @@ extension DictationCoordinator {
                     freshSession.title = candidateSummaryTitle
                 }
                 freshSession.transcriptID = updatedTranscript.id
-                freshSession.engineIdentifier = engineID
+                freshSession.engineIdentifier = usedEngineID
                 freshSession.errorMessage = nil
                 freshSession.meetingOperationID = nil
                 // Retained audio is strictly preserved on retranscription.
@@ -399,7 +402,7 @@ extension DictationCoordinator {
                 self.notifyWatchOfSessionTerminalState(session: freshSession, text: text)
                 self.scheduleICloudSyncAfterLocalChange(reason: "meeting_retranscribed")
                 self.refreshHistory()
-                AppTelemetry.signal("meeting_retranscribed", parameters: ["engine": engineID])
+                AppTelemetry.signal("meeting_retranscribed", parameters: ["engine": usedEngineID])
             } catch is CancellationError {
                 return
             } catch {
@@ -441,6 +444,7 @@ extension DictationCoordinator {
                     throw ReprocessError.audioUnavailable
                 }
                 let detailed = try await self.transcribeRetainedAudio(audioURL: audioURL)
+                let usedEngineID = self.retranscriptionOverride == nil ? self.engine.identifier : "retranscribe-test-engine"
                 let postProcessed = self.postProcessTranscript(detailed.text)
                 guard !postProcessed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw ReprocessError.emptyTranscript
@@ -452,21 +456,20 @@ extension DictationCoordinator {
                     return
                 }
                 let existingTranscript = try? self.store.transcript(for: sessionID)
-                let engineID = self.retranscriptionOverride == nil ? self.engine.identifier : "retranscribe-test-engine"
 
                 let updatedTranscript = Transcript(
                     id: existingTranscript?.id ?? UUID(),
                     sessionID: sessionID,
                     text: cleaned,
                     createdAt: existingTranscript?.createdAt ?? latestSession.createdAt,
-                    engineIdentifier: engineID
+                    engineIdentifier: usedEngineID
                 )
                 try self.store.saveTranscript(updatedTranscript)
                 self.cacheTranscript(updatedTranscript)
 
                 latestSession.phase = .completed
                 latestSession.transcriptID = updatedTranscript.id
-                latestSession.engineIdentifier = engineID
+                latestSession.engineIdentifier = usedEngineID
                 latestSession.errorMessage = nil
                 latestSession.protectedAudioUntilTranscriptCompletes = false
                 // Retained audio is strictly preserved on retranscription.
@@ -484,7 +487,7 @@ extension DictationCoordinator {
                     sessionID: sessionID,
                     text: cleaned,
                     createdAt: existingResult?.createdAt ?? latestSession.createdAt,
-                    engineIdentifier: engineID,
+                    engineIdentifier: usedEngineID,
                     source: latestSession.source ?? existingResult?.source
                 )
                 try self.store.updateHistoryResult(updatedResult)
@@ -492,7 +495,7 @@ extension DictationCoordinator {
                 self.notifyWatchOfSessionTerminalState(session: latestSession, text: cleaned)
                 self.scheduleICloudSyncAfterLocalChange(reason: "voice_note_retranscribed")
                 self.refreshHistory()
-                AppTelemetry.signal("voice_note_retranscribed", parameters: ["engine": engineID])
+                AppTelemetry.signal("voice_note_retranscribed", parameters: ["engine": usedEngineID])
             } catch is CancellationError {
                 return
             } catch {

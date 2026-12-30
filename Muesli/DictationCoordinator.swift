@@ -11,7 +11,7 @@ struct NotepadBurstCompletion: Equatable, Identifiable {
     let text: String
 }
 
-private struct PendingNotepadTranscription: Sendable {
+struct PendingNotepadTranscription: Sendable {
     let id: UUID
     let sessionID: UUID
     let model: LocalTranscriptionModel
@@ -94,7 +94,7 @@ final class DictationCoordinator {
     private var persistentKeyboardSessionRequestIDs = Set<UUID>()
     @ObservationIgnored private var pipelinedNotepadSessionIDs = Set<UUID>()
     @ObservationIgnored private var notepadTranscriptionTasks = [UUID: Task<Void, Never>]()
-    @ObservationIgnored private var pendingNotepadTranscriptions = [UUID: PendingNotepadTranscription]()
+    @ObservationIgnored var pendingNotepadTranscriptions = [UUID: PendingNotepadTranscription]()
     @ObservationIgnored private var notepadTranscriptionTail: Task<Void, Never>?
     @ObservationIgnored private var notepadTranscriptionTailID: UUID?
     @ObservationIgnored private var cancelledNotepadTranscriptionSessionIDs = Set<UUID>()
@@ -132,6 +132,7 @@ final class DictationCoordinator {
 
     var watchImportQueue: [UUID] = []
     var activeWatchImportCaptureID: UUID?
+    @ObservationIgnored var activeWatchImportUsesEngine = false
     @ObservationIgnored var activeWatchImportTask: Task<Void, Never>?
     @ObservationIgnored var activeRemoteWatchCaptureID: UUID?
     @ObservationIgnored var activeRemoteWatchKind: WatchCaptureKind?
@@ -2682,12 +2683,16 @@ final class DictationCoordinator {
         }
     }
 
-    private func finishPipelinedNotepadTranscription(jobID: UUID) {
+    func finishPipelinedNotepadTranscription(jobID: UUID) {
         notepadTranscriptionTasks.removeValue(forKey: jobID)
         pendingNotepadTranscriptions.removeValue(forKey: jobID)
         if notepadTranscriptionTailID == jobID {
             notepadTranscriptionTail = nil
             notepadTranscriptionTailID = nil
+        }
+        if pendingNotepadTranscriptions.isEmpty {
+            publishWatchAvailabilityIfChanged()
+            drainWatchImportQueueIfIdle()
         }
     }
 
@@ -2707,6 +2712,10 @@ final class DictationCoordinator {
         }
         notepadBurstCompletions.removeAll { $0.sessionID == sessionID }
         pipelinedNotepadSessionIDs.remove(sessionID)
+        if !matchingJobs.isEmpty && pendingNotepadTranscriptions.isEmpty {
+            publishWatchAvailabilityIfChanged()
+            drainWatchImportQueueIfIdle()
+        }
     }
 
     var canStopVoiceNoteTranscription: Bool {
@@ -4410,7 +4419,16 @@ final class DictationCoordinator {
         prepareSelectedModel(reason: "retry")
     }
 
+    var canSwitchTranscriptionModel: Bool {
+        canRemoveInactiveModels
+            && !isImportingAudio
+            && !recordingStartupInProgress
+    }
+
     func selectTranscriptionModel(_ model: LocalTranscriptionModel) {
+        if selectedTranscriptionModel != model {
+            guard canSwitchTranscriptionModel else { return }
+        }
         UserDefaults.standard.removeObject(
             forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey
         )
@@ -5344,6 +5362,10 @@ final class DictationCoordinator {
                 defer {
                     recordCaptureLifecycle("startup.exited")
                     recordingStartupInProgress = false
+                    if !isRecording {
+                        publishWatchAvailabilityIfChanged(force: true)
+                        drainWatchImportQueueIfIdle()
+                    }
                 }
                 let startupTime = Date()
                 KeyboardDiagnosticsLog.record("recording.startRequested", [
@@ -5543,8 +5565,6 @@ final class DictationCoordinator {
                         transitionKeyboardSession(.requestFinished)
                     }
                     resumeKeyboardSessionKeeperIfNeeded()
-                    publishWatchAvailabilityIfChanged(force: true)
-                    drainWatchImportQueueIfIdle()
                     AppTelemetry.failure(
                         "dictation_failed",
                         domain: .audio,
@@ -7154,7 +7174,7 @@ final class DictationCoordinator {
 
     private func startMeetingTranscription(_ queuedSession: RecordingSession, useStreamingChunks: Bool) {
         guard isTranscriptionModelReady, !voiceNoteLifecycleState.isWorkActive,
-              activeRequest == nil, activeWatchImportCaptureID == nil,
+              activeRequest == nil, !activeWatchImportUsesEngine,
               retranscribingSessionIDs.isEmpty,
               statusText != "Transcribing", !recordingStartupInProgress else { return }
         guard !isRecording,

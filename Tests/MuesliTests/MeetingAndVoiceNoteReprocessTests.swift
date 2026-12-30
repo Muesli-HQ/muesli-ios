@@ -611,7 +611,6 @@ final class MeetingAndVoiceNoteReprocessTests: XCTestCase {
         try store.saveTranscript(originalTranscript)
         try store.saveSession(session)
 
-        let summaryStarted = LockedBox<Bool>(false)
         let summaryGate = LockedBox<CheckedContinuation<MeetingSummaryResult, Error>?>(nil)
 
         let coordinator = DictationCoordinator(store: store, watchRuntime: makeNoopWatchRuntime(store: store))
@@ -621,13 +620,12 @@ final class MeetingAndVoiceNoteReprocessTests: XCTestCase {
         coordinator.retranscriptionDiarizerOverride = { _ in [] }
         coordinator.meetingSummarizerOverride = { _, _, _, _ in
             try await withCheckedThrowingContinuation { continuation in
-                summaryStarted.withLock { $0 = true }
                 summaryGate.withLock { $0 = continuation }
             }
         }
 
         coordinator.retranscribeMeeting(sessionID: sessionID)
-        try await waitUntil { summaryStarted.withLock { $0 } }
+        try await waitUntil { summaryGate.withLock { $0 != nil } }
 
         // User concurrently edits BOTH title and manual notes while summarization is in flight.
         coordinator.updateMeetingTitle(sessionID: sessionID, title: "User Renamed Mid-Flight")
@@ -715,6 +713,92 @@ final class MeetingAndVoiceNoteReprocessTests: XCTestCase {
             dirtySyncRecords.contains { $0.id == macCloudID && $0.kind == .meeting },
             "Re-summarizing a synced Mac meeting must preserve its original cloudRecordName for CloudKit sync"
         )
+    }
+
+    func testResummarizeMeetingDiscardsStaleSummaryWhenTranscriptChangesMidFlight() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let macCloudID = "mac-meeting-cloud-99"
+        let initialRecord = Muesli.SyncTextRecord(
+            id: macCloudID,
+            kind: .meeting,
+            title: "Architecture Sync",
+            text: "Original transcript v1.",
+            speakerTranscript: "[00:00] Speaker 1: Original transcript v1.",
+            summaryText: nil,
+            manualNotes: "Initial notes",
+            source: "macos",
+            localSource: "macos",
+            engineIdentifier: "parakeet",
+            createdAt: Date(timeIntervalSince1970: 2_000),
+            updatedAt: Date(timeIntervalSince1970: 2_100),
+            manualNotesUpdatedAt: Date(timeIntervalSince1970: 2_100),
+            startedAt: Date(timeIntervalSince1970: 2_000),
+            endedAt: Date(timeIntervalSince1970: 2_100),
+            durationSeconds: 100,
+            wordCount: 3,
+            isDeleted: false
+        )
+        _ = try store.upsertSyncedTextRecords([initialRecord])
+
+        let syncedSession = try XCTUnwrap(
+            (try store.recordingSessions()).first { $0.cloudRecordName == macCloudID }
+        )
+
+        let summaryGate = LockedBox<CheckedContinuation<MeetingSummaryResult, Error>?>(nil)
+        let coordinator = DictationCoordinator(store: store, watchRuntime: makeNoopWatchRuntime(store: store))
+        coordinator.meetingSummarizerOverride = { _, _, _, _ in
+            try await withCheckedThrowingContinuation { continuation in
+                summaryGate.withLock { $0 = continuation }
+            }
+        }
+
+        coordinator.resummarizeMeeting(sessionID: syncedSession.id)
+        try await waitUntil { summaryGate.withLock { $0 != nil } }
+
+        // While summarization is in flight, a newer synced Mac record replaces the transcript + summary.
+        let newerRecord = Muesli.SyncTextRecord(
+            id: macCloudID,
+            kind: .meeting,
+            title: "Architecture Sync v2",
+            text: "Updated transcript v2 with new decisions.",
+            speakerTranscript: "[00:00] Speaker 1: Updated transcript v2 with new decisions.",
+            summaryText: "## Newer Mac Summary\n- Authoritative v2 notes.",
+            manualNotes: "Initial notes",
+            source: "macos",
+            localSource: "macos",
+            engineIdentifier: "parakeet",
+            createdAt: Date(timeIntervalSince1970: 2_000),
+            updatedAt: Date(timeIntervalSince1970: 2_500),
+            manualNotesUpdatedAt: Date(timeIntervalSince1970: 2_100),
+            startedAt: Date(timeIntervalSince1970: 2_000),
+            endedAt: Date(timeIntervalSince1970: 2_100),
+            durationSeconds: 100,
+            wordCount: 6,
+            isDeleted: false
+        )
+        _ = try store.upsertSyncedTextRecords([newerRecord])
+
+        let continuation = try XCTUnwrap(summaryGate.withLock { gate -> CheckedContinuation<MeetingSummaryResult, Error>? in
+            let current = gate
+            gate = nil
+            return current
+        })
+        continuation.resume(returning: MeetingSummaryResult(
+            notes: "## Stale v1 Summary\n- Must be discarded.",
+            title: "Stale v1 Title",
+            backend: .openRouter,
+            model: "openrouter/free"
+        ))
+
+        try await waitUntil { !coordinator.isResummarizingMeeting(syncedSession.id) }
+
+        let finalTranscript = try XCTUnwrap(try store.transcript(for: syncedSession.id))
+        XCTAssertEqual(finalTranscript.text, "Updated transcript v2 with new decisions.")
+        XCTAssertEqual(finalTranscript.summaryText, "## Newer Mac Summary\n- Authoritative v2 notes.")
+        XCTAssertEqual(try store.recordingSession(id: syncedSession.id)?.title, "Architecture Sync v2")
     }
 
     // MARK: - Helpers

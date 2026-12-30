@@ -143,6 +143,14 @@ struct SharedStore: Sendable {
         try database().completedResult(for: requestID)
     }
 
+    /// True if `result_history` already has any row (live or soft-deleted tombstone)
+    /// for `requestID` or `sessionID`. Used by Watch crash recovery so a crash between
+    /// `saveSession` and `saveResult` backfills the missing history row without ever
+    /// resurrecting a note the user deleted.
+    func hasAnyResultHistoryRow(requestID: UUID, sessionID: UUID) throws -> Bool {
+        try database().hasAnyResultHistoryRow(requestID: requestID, sessionID: sessionID)
+    }
+
     func resultsHistory() throws -> [DictationResult] {
         try database().resultsHistory()
     }
@@ -589,10 +597,11 @@ struct SharedStore: Sendable {
         try database().saveWatchImportJob(job)
     }
 
+    @discardableResult
     func saveWatchImportJobAndSegments(
         _ job: PersistedWatchImportJob,
         segments: [PersistedWatchImportSegment]
-    ) throws {
+    ) throws -> Bool {
         try database().saveWatchImportJobAndSegments(job, segments: segments)
     }
 
@@ -1162,6 +1171,20 @@ private struct SharedStoreDatabase {
         }
     }
 
+    func hasAnyResultHistoryRow(requestID: UUID, sessionID: UUID) throws -> Bool {
+        try withDatabase { db in
+            try queryRows(
+                "SELECT 1 FROM result_history WHERE request_id = ? OR session_id = ? LIMIT 1",
+                db: db,
+                bindValues: { statement in
+                    try bind(requestID.uuidString, to: statement, at: 1)
+                    try bind(sessionID.uuidString, to: statement, at: 2)
+                },
+                read: { _ in true }
+            ).first ?? false
+        }
+    }
+
     func resultsHistory() throws -> [DictationResult] {
         try withDatabase { db in
             try resultsHistory(db: db)
@@ -1709,7 +1732,7 @@ private struct SharedStoreDatabase {
             try queryRows(
                 """
                 SELECT capture_id, kind, source, state, expected_segment_count, session_id,
-                       manifest_payload, result_payload, failure_reason, updated_at, payload
+                       manifest_payload, result_payload, failure_reason, updated_at, payload, revision
                 FROM watch_import_jobs
                 ORDER BY updated_at DESC
                 """,
@@ -1725,7 +1748,7 @@ private struct SharedStoreDatabase {
             try queryRows(
                 """
                 SELECT capture_id, kind, source, state, expected_segment_count, session_id,
-                       manifest_payload, result_payload, failure_reason, updated_at, payload
+                       manifest_payload, result_payload, failure_reason, updated_at, payload, revision
                 FROM watch_import_jobs
                 WHERE capture_id = ?
                 LIMIT 1
@@ -1741,32 +1764,36 @@ private struct SharedStoreDatabase {
 
     func saveWatchImportJob(_ job: PersistedWatchImportJob) throws {
         try withDatabase { db in
-            try upsertWatchImportJob(job, db: db)
+            _ = try upsertWatchImportJob(job, db: db)
         }
     }
 
+    @discardableResult
     func saveWatchImportJobAndSegments(
         _ job: PersistedWatchImportJob,
         segments: [PersistedWatchImportSegment]
-    ) throws {
+    ) throws -> Bool {
         try withDatabase { db in
+            var applied = false
             try transaction(db: db) {
-                try upsertWatchImportJob(job, db: db)
+                applied = try upsertWatchImportJob(job, db: db)
+                guard applied else { return }
                 for segment in segments {
                     try upsertWatchImportSegment(segment, db: db)
                 }
             }
+            return applied
         }
     }
 
-    private func upsertWatchImportJob(_ job: PersistedWatchImportJob, db: OpaquePointer) throws {
+    private func upsertWatchImportJob(_ job: PersistedWatchImportJob, db: OpaquePointer) throws -> Bool {
         try execute(
             """
             INSERT INTO watch_import_jobs (
                 capture_id, kind, source, state, expected_segment_count, session_id,
-                manifest_payload, result_payload, failure_reason, updated_at, payload
+                manifest_payload, result_payload, failure_reason, updated_at, revision, payload
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(capture_id) DO UPDATE SET
                 kind = excluded.kind,
                 source = excluded.source,
@@ -1777,9 +1804,10 @@ private struct SharedStoreDatabase {
                 result_payload = excluded.result_payload,
                 failure_reason = excluded.failure_reason,
                 updated_at = excluded.updated_at,
+                revision = excluded.revision,
                 payload = excluded.payload
-            WHERE excluded.updated_at >= watch_import_jobs.updated_at
-               OR (watch_import_jobs.state = 'failed' AND excluded.state = 'queued')
+            WHERE excluded.revision > watch_import_jobs.revision
+               OR (excluded.revision = 0 AND watch_import_jobs.revision = 0)
             """,
             db: db
         ) { statement in
@@ -1793,8 +1821,10 @@ private struct SharedStoreDatabase {
             try bind(job.resultPayload, to: statement, at: 8)
             try bind(job.failureReason, to: statement, at: 9)
             try bind(job.updatedAt.timeIntervalSince1970, to: statement, at: 10)
-            try bind(job.payload, to: statement, at: 11)
+            try bind(job.revision, to: statement, at: 11)
+            try bind(job.payload, to: statement, at: 12)
         }
+        return sqlite3_changes(db) > 0
     }
 
     private func upsertWatchImportSegment(_ segment: PersistedWatchImportSegment, db: OpaquePointer) throws {
@@ -1996,7 +2026,7 @@ private struct SharedStoreDatabase {
             let terminalJobs = try queryRows(
                 """
                 SELECT capture_id, kind, source, state, expected_segment_count, session_id,
-                       manifest_payload, result_payload, failure_reason, updated_at, payload
+                       manifest_payload, result_payload, failure_reason, updated_at, payload, revision
                 FROM watch_import_jobs
                 WHERE state IN ('completed', 'failed')
                 ORDER BY updated_at DESC
@@ -2073,6 +2103,7 @@ private struct SharedStoreDatabase {
             resultPayload: sqliteColumnData(statement, 7),
             failureReason: sqliteColumnString(statement, 8),
             updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 9)),
+            revision: sqlite3_column_int64(statement, 11),
             payload: sqliteColumnData(statement, 10) ?? Data()
         )
     }
@@ -2533,7 +2564,9 @@ private struct SharedStoreDatabase {
             ("custom_words", "cloud_record_name", "ALTER TABLE custom_words ADD COLUMN cloud_record_name TEXT"),
             ("custom_words", "cloud_change_tag", "ALTER TABLE custom_words ADD COLUMN cloud_change_tag TEXT"),
             ("custom_words", "last_synced_at", "ALTER TABLE custom_words ADD COLUMN last_synced_at REAL"),
-            ("custom_words", "sync_dirty", "ALTER TABLE custom_words ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 1")
+            ("custom_words", "sync_dirty", "ALTER TABLE custom_words ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 1"),
+
+            ("watch_import_jobs", "revision", "ALTER TABLE watch_import_jobs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
         ]
 
         var columnCache: [String: Set<String>] = [:]
@@ -3572,6 +3605,12 @@ private struct SharedStoreDatabase {
         }
     }
 
+    private func bind(_ value: Int64, to statement: OpaquePointer, at index: Int32) throws {
+        guard sqlite3_bind_int64(statement, index, value) == SQLITE_OK else {
+            throw SharedStoreDatabaseError.bindFailed("int64 at index \(index)")
+        }
+    }
+
     private func bind(_ value: Int?, to statement: OpaquePointer, at index: Int32) throws {
         let result: Int32
         if let value {
@@ -3914,6 +3953,7 @@ private struct SharedStoreDatabase {
         result_payload BLOB,
         failure_reason TEXT,
         updated_at REAL NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0,
         payload BLOB NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_watch_import_jobs_state_updated

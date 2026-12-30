@@ -747,6 +747,7 @@ struct SettingsView: View {
                             coordinator.selectTranscriptionModel(model)
                         }
                     }
+                    .disabled(!coordinator.canSwitchTranscriptionModel)
                     .accessibilityIdentifier("model.select.\(model.rawValue)")
                 }
                 if canDelete {

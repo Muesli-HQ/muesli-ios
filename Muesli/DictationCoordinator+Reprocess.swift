@@ -256,6 +256,7 @@ extension DictationCoordinator {
                 self.endTranscriptionBackgroundTask(matching: backgroundTaskID)
                 self.retranscribingSessionIDs.remove(sessionID)
                 self.retranscriptionTasks[sessionID] = nil
+                self.publishKeyboardModelCatalog()
                 self.publishWatchAvailabilityIfChanged()
                 self.drainWatchImportQueueIfIdle()
             }
@@ -435,6 +436,7 @@ extension DictationCoordinator {
                 self.endTranscriptionBackgroundTask(matching: backgroundTaskID)
                 self.retranscribingSessionIDs.remove(sessionID)
                 self.retranscriptionTasks[sessionID] = nil
+                self.publishKeyboardModelCatalog()
                 self.publishWatchAvailabilityIfChanged()
                 self.drainWatchImportQueueIfIdle()
             }

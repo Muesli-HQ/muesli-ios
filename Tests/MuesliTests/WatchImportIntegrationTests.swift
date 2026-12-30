@@ -1640,6 +1640,56 @@ final class WatchImportIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: stagingURL.path))
     }
 
+    func testPendingKeyboardModelSelectionWaitsForNotepadAndAudioImportAndAppliesWhenIdle() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorModel = defaults.object(forKey: MuesliPreferences.transcriptionModelKey)
+        let priorRemoved = defaults.object(forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        defer {
+            restoreDefault(priorModel, forKey: MuesliPreferences.transcriptionModelKey)
+            restoreDefault(priorRemoved, forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        }
+
+        AppleSpeechAssetState.shared.markPrepared()
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let runtime = WatchSessionRuntime(store: store, usesLiveWCSession: false)
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.selectedTranscriptionModel = .cohereTranscribe2
+
+        // Queue a keyboard model pick for .appleSpeech (prepared above).
+        let pickRequest = Muesli.KeyboardTranscriptionModelSelectionRequest(
+            modelRawValue: LocalTranscriptionModel.appleSpeech.rawValue
+        )
+        try store.saveKeyboardModelSelectionRequest(pickRequest)
+
+        // 1. While a pipelined Notepad transcription is pending, processing must NOT clear/drop the request.
+        let notepadJobID = UUID()
+        coordinator.pendingNotepadTranscriptions[notepadJobID] = PendingNotepadTranscription(
+            id: notepadJobID,
+            sessionID: UUID(),
+            model: .tinyASR,
+            audioURL: directory.appendingPathComponent("notepad.wav")
+        )
+        coordinator.processPendingKeyboardModelSelection()
+        XCTAssertEqual(coordinator.selectedTranscriptionModel, .cohereTranscribe2)
+        XCTAssertEqual(try store.keyboardModelSelectionRequest()?.id, pickRequest.id)
+
+        // 2. While audio import is active, finishing the notepad job still preserves the pending pick.
+        coordinator.isImportingAudio = true
+        coordinator.finishPipelinedNotepadTranscription(jobID: notepadJobID)
+        XCTAssertEqual(coordinator.selectedTranscriptionModel, .cohereTranscribe2)
+        XCTAssertEqual(try store.keyboardModelSelectionRequest()?.id, pickRequest.id)
+
+        // 3. Once audio import clears and the coordinator becomes idle, the pending pick is adopted cleanly.
+        coordinator.isImportingAudio = false
+        coordinator.publishKeyboardModelCatalog()
+        XCTAssertEqual(coordinator.selectedTranscriptionModel, .appleSpeech)
+        XCTAssertNil(try store.keyboardModelSelectionRequest())
+    }
+
     // MARK: - Helpers
 
     private func deliverSingleSegmentCapture(

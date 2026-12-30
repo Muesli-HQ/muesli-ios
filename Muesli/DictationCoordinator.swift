@@ -2691,6 +2691,7 @@ final class DictationCoordinator {
             notepadTranscriptionTailID = nil
         }
         if pendingNotepadTranscriptions.isEmpty {
+            publishKeyboardModelCatalog()
             publishWatchAvailabilityIfChanged()
             drainWatchImportQueueIfIdle()
         }
@@ -2713,6 +2714,7 @@ final class DictationCoordinator {
         notepadBurstCompletions.removeAll { $0.sessionID == sessionID }
         pipelinedNotepadSessionIDs.remove(sessionID)
         if !matchingJobs.isEmpty && pendingNotepadTranscriptions.isEmpty {
+            publishKeyboardModelCatalog()
             publishWatchAvailabilityIfChanged()
             drainWatchImportQueueIfIdle()
         }
@@ -4553,9 +4555,9 @@ final class DictationCoordinator {
             && !isRemovingTranscriptionModel
     }
 
-    private func publishKeyboardModelCatalog() {
+    func publishKeyboardModelCatalog() {
         if !isAdoptingKeyboardModelPick,
-           canSelectTranscriptionModelsFromKeyboard,
+           canSwitchTranscriptionModel,
            (try? store.keyboardModelSelectionRequest()) != nil {
             // A keyboard pick waited for the app to become idle.
             processPendingKeyboardModelSelection()
@@ -4570,19 +4572,19 @@ final class DictationCoordinator {
         let catalog = KeyboardTranscriptionModelCatalog(
             selectedRawValue: pendingPick?.rawValue ?? selectedTranscriptionModel.rawValue,
             models: LocalTranscriptionModel.availableModels.map(\.keyboardCatalogOption),
-            canSelectModels: canSelectTranscriptionModelsFromKeyboard
+            canSelectModels: canSwitchTranscriptionModel
         )
         try? store.saveKeyboardModelCatalog(catalog)
     }
 
     /// The keyboard switches models itself (it dictates without the app), so
     /// its pick is the user's current choice: adopt it whenever the app next
-    /// runs, however old. While the app is busy recording or transcribing,
-    /// the request waits rather than being dropped.
-    private func processPendingKeyboardModelSelection() {
+    /// runs, however old. While the app is busy recording, importing, or
+    /// transcribing, the request waits rather than being dropped.
+    func processPendingKeyboardModelSelection() {
         guard !isAdoptingKeyboardModelPick,
               let request = try? store.keyboardModelSelectionRequest(),
-              canSelectTranscriptionModelsFromKeyboard else { return }
+              canSwitchTranscriptionModel else { return }
         // Publishing below must not adopt again: if clearing fails, the same
         // request would be found and adopted in an endless loop.
         isAdoptingKeyboardModelPick = true
@@ -5363,6 +5365,7 @@ final class DictationCoordinator {
                     recordCaptureLifecycle("startup.exited")
                     recordingStartupInProgress = false
                     if !isRecording {
+                        publishKeyboardModelCatalog()
                         publishWatchAvailabilityIfChanged(force: true)
                         drainWatchImportQueueIfIdle()
                     }
@@ -7112,6 +7115,7 @@ final class DictationCoordinator {
             defer {
                 isImportingAudio = false
                 audioImportTask = nil
+                publishKeyboardModelCatalog()
                 publishWatchAvailabilityIfChanged()
                 drainWatchImportQueueIfIdle()
             }

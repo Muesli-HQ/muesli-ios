@@ -344,6 +344,7 @@ extension DictationCoordinator {
                 activeWatchImportCaptureID = nil
                 activeWatchImportUsesEngine = false
                 activeWatchImportTask = nil
+                publishKeyboardModelCatalog()
                 publishWatchAvailabilityIfChanged()
                 if !deferredForBackground {
                     drainWatchImportQueueIfIdle()

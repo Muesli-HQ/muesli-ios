@@ -247,6 +247,7 @@ targets:
         SKIP_INSTALL: YES
     dependencies:
       - package: WatchShared
+      - package: TinyASR
 
   MuesliDevWatch:
     type: application
@@ -268,6 +269,7 @@ targets:
         SKIP_INSTALL: YES
     dependencies:
       - package: WatchShared
+      - package: TinyASR
 
   MuesliKeyboard:
     type: app-extension

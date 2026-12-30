@@ -118,6 +118,7 @@ final class DictationCoordinator {
     var voiceNoteLifecycleRunner: VoiceNoteLifecycleRunner?
     private let meetingVadQueue = DispatchQueue(label: "com.phequals7.muesli.meeting-vad")
     private var transcriptionBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var watchModelPrepareBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     nonisolated(unsafe) private var audioRouteObserver: NSObjectProtocol?
     nonisolated(unsafe) private var audioInterruptionObserver: NSObjectProtocol?
     nonisolated(unsafe) private var mediaServicesResetObserver: NSObjectProtocol?
@@ -129,7 +130,7 @@ final class DictationCoordinator {
     private let keyboardMicActivity = KeyboardMicActivityController()
     var isKeyboardMicOn: Bool { keyboardMicSession.id != nil && isKeyboardSessionArmed && keyboardSessionKeeper.isRunning }
 
-    @ObservationIgnored var watchImportQueue: [UUID] = []
+    var watchImportQueue: [UUID] = []
     var activeWatchImportCaptureID: UUID?
     @ObservationIgnored var activeWatchImportTask: Task<Void, Never>?
     @ObservationIgnored var activeRemoteWatchCaptureID: UUID?
@@ -139,6 +140,9 @@ final class DictationCoordinator {
     @ObservationIgnored var watchSegmentTranscriberOverride: (@Sendable (_ audioURL: URL) async throws -> DetailedTranscriptionResult)?
     @ObservationIgnored var watchDiarizerOverride: (@Sendable (_ audioURL: URL) async throws -> [SpeakerDiarizationSegment])?
     @ObservationIgnored var watchReadinessOverride: (@MainActor () -> WatchPhoneAvailability)?
+    @ObservationIgnored var watchApplicationStateProvider: @MainActor () -> UIApplication.State = {
+        UIApplication.shared.applicationState
+    }
 
     var isKeyboardHandoffActive: Bool { keyboardSessionState.isKeyboardHandoffActive }
     var isKeyboardSessionArmed: Bool { keyboardSessionState.isArmed }
@@ -3126,6 +3130,7 @@ final class DictationCoordinator {
         if pendingNotepadTranscriptions.values.contains(where: { $0.sessionID == sessionID }) {
             return true
         }
+        if isWatchImportActive(sessionID) { return true }
         return voiceNoteLifecycleState.activeSessionID == sessionID
             && voiceNoteLifecycleState.isWorkActive
     }
@@ -4624,7 +4629,11 @@ final class DictationCoordinator {
         )
 
         let coordinator = self
-        modelPreparationTask = Task { [engine, model] in
+        let watchPrepareBgTaskID: UIBackgroundTaskIdentifier =
+            (reason == "watch_import" || !isAppForegroundActiveForWatchImport)
+            ? beginWatchModelPrepareBackgroundTask()
+            : .invalid
+        modelPreparationTask = Task { [engine, model, watchPrepareBgTaskID] in
             do {
                 await engine.selectModel(model)
                 let didStartBackgroundDownload = try await ModelBackgroundDownloadService.shared.startDownload(for: model)
@@ -4633,6 +4642,7 @@ final class DictationCoordinator {
                         if coordinator.selectedTranscriptionModel == model {
                             coordinator.modelPreparationTask = nil
                         }
+                        coordinator.endWatchModelPrepareBackgroundTask(matching: watchPrepareBgTaskID)
                     }
                     return
                 }
@@ -4644,15 +4654,20 @@ final class DictationCoordinator {
 
                 await MainActor.run {
                     coordinator.finishModelPreparation(for: model)
+                    coordinator.endWatchModelPrepareBackgroundTask(matching: watchPrepareBgTaskID)
                 }
             } catch is CancellationError {
                 await MainActor.run {
                     if coordinator.selectedTranscriptionModel == model {
                         coordinator.modelPreparationTask = nil
                     }
+                    coordinator.endWatchModelPrepareBackgroundTask(matching: watchPrepareBgTaskID)
                 }
             } catch {
                 await MainActor.run {
+                    defer {
+                        coordinator.endWatchModelPrepareBackgroundTask(matching: watchPrepareBgTaskID)
+                    }
                     guard coordinator.selectedTranscriptionModel == model else { return }
                     coordinator.modelPreparationTask = nil
                     coordinator.modelPreparation = ModelPreparationState.failed(error)
@@ -4717,6 +4732,8 @@ final class DictationCoordinator {
                             status: "\(model.shortName) ready",
                             detail: "Loaded in memory"
                         )
+                        coordinator.publishWatchAvailabilityIfChanged()
+                        coordinator.drainWatchImportQueueIfIdle()
                     }
                     return
                 }
@@ -4751,6 +4768,8 @@ final class DictationCoordinator {
                         "model_prewarm_completed",
                         parameters: ["engine": model.engineIdentifier, "reason": reason]
                     )
+                    coordinator.publishWatchAvailabilityIfChanged()
+                    coordinator.drainWatchImportQueueIfIdle()
                 }
             } catch is CancellationError {
                 await MainActor.run {
@@ -8238,8 +8257,30 @@ final class DictationCoordinator {
         return transcriptionBackgroundTask
     }
 
+    func beginWatchModelPrepareBackgroundTask() -> UIBackgroundTaskIdentifier {
+        endWatchModelPrepareBackgroundTask()
+        watchModelPrepareBackgroundTask = UIApplication.shared.beginBackgroundTask(
+            withName: "MuesliWatchModelPrepare"
+        ) { [weak self] in
+            Task { @MainActor in
+                self?.endWatchModelPrepareBackgroundTask()
+            }
+        }
+        return watchModelPrepareBackgroundTask
+    }
+
+    func endWatchModelPrepareBackgroundTask(matching taskID: UIBackgroundTaskIdentifier? = nil) {
+        guard taskID == nil || taskID == watchModelPrepareBackgroundTask,
+              watchModelPrepareBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(watchModelPrepareBackgroundTask)
+        watchModelPrepareBackgroundTask = .invalid
+    }
+
     private func handleTranscriptionBackgroundTaskExpiration() {
         defer { endTranscriptionBackgroundTask() }
+        if let activeWatchImportTask {
+            activeWatchImportTask.cancel()
+        }
         guard case .transcribing(let sessionID) = meetingLifecycleState.phase,
               let operationID = meetingLifecycleRunner?.id
         else { return }

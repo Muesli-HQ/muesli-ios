@@ -498,6 +498,213 @@ final class WatchImportIntegrationTests: XCTestCase {
         XCTAssertEqual(coordinator.statusText, "Ready")
     }
 
+    func testForegroundGPUModelDefersWatchImportInBackgroundAndAutoDrainsOnForeground() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorModel = defaults.object(forKey: MuesliPreferences.transcriptionModelKey)
+        let priorRemoved = defaults.object(forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        defer {
+            restoreDefault(priorModel, forKey: MuesliPreferences.transcriptionModelKey)
+            restoreDefault(priorRemoved, forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        let transcribeCalls = LockedBox<Int>(0)
+        var appState: UIApplication.State = .background
+
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.selectedTranscriptionModel = .cohereTranscribe2
+        coordinator.watchApplicationStateProvider = { appState }
+        coordinator.watchSegmentTranscriberOverride = { _ in
+            transcribeCalls.withLock { $0 += 1 }
+            return DetailedTranscriptionResult(text: "deferred gpu watch note", duration: 0.3, tokens: [])
+        }
+
+        let captureID = UUID()
+        let data = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        try deliverSingleSegmentCapture(captureID: captureID, data: data, kind: .quickDictation, to: runtime)
+
+        // Allow MainActor enqueue task to run.
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertEqual(runtime.job(captureID: captureID)?.state, .queued)
+        XCTAssertNil(coordinator.activeWatchImportCaptureID)
+        XCTAssertEqual(transcribeCalls.withLock { $0 }, 0)
+        XCTAssertNil(
+            try store.recordingSession(id: captureID),
+            "Background GPU deferral must not create a premature .transcribing or .failed RecordingSession"
+        )
+        XCTAssertTrue(coordinator.isWatchImportActive(captureID))
+        XCTAssertEqual(
+            coordinator.queuedWatchVoiceNoteJobs(matching: .all, excludingSessionIDs: []).map(\.captureID),
+            [captureID]
+        )
+
+        // Returning to foreground auto-drains the deferred Watch import cleanly.
+        appState = .active
+        coordinator.refreshWatchConnectivityState()
+
+        try await waitUntil {
+            runtime.job(captureID: captureID)?.state == .completed
+        }
+
+        XCTAssertEqual(transcribeCalls.withLock { $0 }, 1)
+        XCTAssertEqual(try store.recordingSession(id: captureID)?.phase, .completed)
+        XCTAssertNotNil(try store.result(for: captureID))
+    }
+
+    func testBackgroundSafeModelCompletesWatchVoiceNoteInBackgroundSkippingMetalCleanup() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorModel = defaults.object(forKey: MuesliPreferences.transcriptionModelKey)
+        let priorRemoved = defaults.object(forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        defer {
+            restoreDefault(priorModel, forKey: MuesliPreferences.transcriptionModelKey)
+            restoreDefault(priorRemoved, forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        var appState: UIApplication.State = .background
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.selectedTranscriptionModel = .tinyASR
+        coordinator.watchApplicationStateProvider = { appState }
+        coordinator.watchSegmentTranscriberOverride = { _ in
+            DetailedTranscriptionResult(text: "background cpu watch note", duration: 0.3, tokens: [])
+        }
+
+        // Metal/MLX QwenCleanupEngine must be skipped while backgrounded.
+        var cleanerCalls = 0
+        let backgroundCleaned = await coordinator.cleanUpWatchVoiceNoteTranscript("background cpu watch note") { text in
+            cleanerCalls += 1
+            return text.uppercased()
+        }
+        XCTAssertEqual(backgroundCleaned, "background cpu watch note")
+        XCTAssertEqual(cleanerCalls, 0)
+
+        let captureID = UUID()
+        let data = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        try deliverSingleSegmentCapture(captureID: captureID, data: data, kind: .quickDictation, to: runtime)
+
+        try await waitUntil {
+            runtime.job(captureID: captureID)?.state == .completed
+        }
+
+        let session = try XCTUnwrap(try store.recordingSession(id: captureID))
+        XCTAssertEqual(session.phase, .completed)
+        XCTAssertEqual(session.syncOrigin, .thisAppleWatch)
+        XCTAssertNotNil(try store.result(for: captureID))
+
+        // Cleanup still runs when foreground active.
+        appState = .active
+        let foregroundCleaned = await coordinator.cleanUpWatchVoiceNoteTranscript("foreground note") { text in
+            cleanerCalls += 1
+            return text.uppercased()
+        }
+        XCTAssertEqual(foregroundCleaned, "FOREGROUND NOTE")
+        XCTAssertEqual(cleanerCalls, 1)
+    }
+
+    func testMidFlightGPUInterruptionDefersWatchImportToQueuedWithoutFailing() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorModel = defaults.object(forKey: MuesliPreferences.transcriptionModelKey)
+        let priorRemoved = defaults.object(forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        defer {
+            restoreDefault(priorModel, forKey: MuesliPreferences.transcriptionModelKey)
+            restoreDefault(priorRemoved, forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        var appState: UIApplication.State = .active
+        let attempts = LockedBox<Int>(0)
+
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.selectedTranscriptionModel = .cohereTranscribe2
+        coordinator.watchApplicationStateProvider = { appState }
+        coordinator.watchSegmentTranscriberOverride = { _ in
+            let attempt = attempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                throw CohereGPUInterruptedError()
+            }
+            return DetailedTranscriptionResult(text: "recovered after gpu pause", duration: 0.3, tokens: [])
+        }
+
+        let captureID = UUID()
+        let data = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        try deliverSingleSegmentCapture(captureID: captureID, data: data, kind: .quickDictation, to: runtime)
+
+        // Wait for the first attempt to run and defer cleanly back into the queue.
+        try await waitUntil {
+            attempts.withLock { $0 } == 1
+                && coordinator.activeWatchImportCaptureID == nil
+                && coordinator.watchImportQueue.contains(captureID)
+        }
+
+        XCTAssertNotEqual(runtime.job(captureID: captureID)?.state, .failed)
+        let deferredSession = try XCTUnwrap(try store.recordingSession(id: captureID))
+        XCTAssertEqual(deferredSession.phase, .transcriptionQueued)
+        XCTAssertNil(deferredSession.errorMessage)
+        XCTAssertTrue(coordinator.isWatchImportActive(captureID))
+
+        // Foreground refresh resumes and completes the deferred Watch capture.
+        appState = .active
+        coordinator.refreshWatchConnectivityState()
+
+        try await waitUntil {
+            runtime.job(captureID: captureID)?.state == .completed
+        }
+
+        XCTAssertEqual(attempts.withLock { $0 }, 2)
+        XCTAssertEqual(try store.recordingSession(id: captureID)?.phase, .completed)
+        XCTAssertNotNil(try store.result(for: captureID))
+    }
+
+    func testModelBackgroundWatchTranscriptionClassification() {
+        XCTAssertFalse(LocalTranscriptionModel.fluidSpeechPro.supportsBackgroundWatchTranscription)
+        XCTAssertFalse(LocalTranscriptionModel.cohereTranscribe2.supportsBackgroundWatchTranscription)
+        XCTAssertFalse(LocalTranscriptionModel.cohereTranscribe2Nano.supportsBackgroundWatchTranscription)
+
+        XCTAssertTrue(LocalTranscriptionModel.tinyASR.supportsBackgroundWatchTranscription)
+        XCTAssertTrue(LocalTranscriptionModel.appleSpeech.supportsBackgroundWatchTranscription)
+        XCTAssertTrue(LocalTranscriptionModel.parakeetUnified.supportsBackgroundWatchTranscription)
+        XCTAssertTrue(LocalTranscriptionModel.parakeetV3.supportsBackgroundWatchTranscription)
+        XCTAssertTrue(LocalTranscriptionModel.whisperSmallEnglish.supportsBackgroundWatchTranscription)
+        XCTAssertTrue(LocalTranscriptionModel.whisperLargeTurbo.supportsBackgroundWatchTranscription)
+    }
+
     // MARK: - Helpers
 
     private func deliverSingleSegmentCapture(

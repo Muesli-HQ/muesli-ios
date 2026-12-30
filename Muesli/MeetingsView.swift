@@ -540,7 +540,7 @@ struct MeetingHistoryDestination: View {
                 isRecording: coordinator.isAudioCaptureActive,
                 canStopRecording: coordinator.canStopMeetingCapture(sessionID: session.id),
                 isRecoveryNeeded: coordinator.meetingNeedsRecovery(sessionID: session.id),
-                isProcessingCurrentMeeting: session.phase == .transcribing,
+                isProcessingCurrentMeeting: session.phase == .transcribing || coordinator.isWatchImportActive(session.id),
                 liveState: coordinator.voiceNoteLiveState,
                 statusText: coordinator.activeMeetingSessionID == session.id ? coordinator.effectiveMeetingStatusText : session.phase.title,
                 actionStatusText: coordinator.clipboardStatusText,
@@ -883,12 +883,16 @@ private extension View {
 private struct MeetingSessionRow: View {
     let session: RecordingSession
 
+    private var isActiveWatchProcessing: Bool {
+        session.isFromAppleWatch && (session.phase == .transcribing || session.phase == .transcriptionQueued)
+    }
+
     var body: some View {
         MeetingPanel(tint: session.phase.tint) {
             HStack(alignment: .center, spacing: MuesliTheme.spacing12) {
-                Image(systemName: "person.2.wave.2")
+                Image(systemName: isActiveWatchProcessing ? "applewatch" : "person.2.wave.2")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(MuesliTheme.accent)
+                    .foregroundStyle(isActiveWatchProcessing ? MuesliTheme.brandBlue : MuesliTheme.accent)
                     .frame(width: 28)
 
                 VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
@@ -904,14 +908,21 @@ private struct MeetingSessionRow: View {
 
                 Spacer(minLength: MuesliTheme.spacing8)
 
-                Text(session.phase.compactTitle)
-                    .font(MuesliTheme.captionMedium())
-                    .foregroundStyle(session.phase.tint)
-                    .lineLimit(1)
-                    .padding(.horizontal, MuesliTheme.spacing8)
-                    .frame(height: 26)
-                    .background(session.phase.tint.opacity(0.12))
-                    .clipShape(Capsule())
+                HStack(spacing: 5) {
+                    if isActiveWatchProcessing {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(MuesliTheme.brandBlue)
+                    }
+                    Text(session.phase.compactTitle)
+                        .font(MuesliTheme.captionMedium())
+                        .foregroundStyle(session.phase.tint)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, MuesliTheme.spacing8)
+                .frame(height: 26)
+                .background(session.phase.tint.opacity(0.12))
+                .clipShape(Capsule())
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))

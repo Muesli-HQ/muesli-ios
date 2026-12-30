@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import WatchShared
 #if canImport(UIKit)
 import CoreText
 import UIKit
@@ -571,32 +572,69 @@ struct DictationView: View {
                 }
             }
 
-            if sourceFilter != .all || !timeline.isEmpty {
+            if sourceFilter != .all || !timeline.isEmpty || !pendingWatchVoiceNoteJobs(excluding: timeline).isEmpty {
                 DictationSourceFilterPicker(selection: $sourceFilter)
             }
         }
     }
 
+    private func pendingWatchVoiceNoteJobs(excluding timeline: [VoiceNoteTimelineItem]) -> [WatchImportJob] {
+        let timelineSessionIDs: Set<UUID> = Set(timeline.compactMap { item in
+            switch item {
+            case .recoverable(let session):
+                session.id
+            case .completed(let result, let session):
+                session?.id ?? result.sessionID ?? result.requestID
+            }
+        })
+        return coordinator.queuedWatchVoiceNoteJobs(
+            matching: sourceFilter,
+            excludingSessionIDs: timelineSessionIDs
+        )
+    }
+
     @ViewBuilder
     private func historyRows(timeline: [VoiceNoteTimelineItem]) -> some View {
+        let pendingWatchJobs = pendingWatchVoiceNoteJobs(excluding: timeline)
         Group {
-            if timeline.isEmpty {
+            if timeline.isEmpty && pendingWatchJobs.isEmpty {
                 emptyHistory
             } else {
                 LazyVStack(spacing: MuesliTheme.spacing12) {
+                    ForEach(pendingWatchJobs, id: \.captureID) { job in
+                        WatchSyncingVoiceNoteRow(
+                            captureID: job.captureID,
+                            createdAt: job.manifest?.startedAt ?? job.updatedAt,
+                            isTranscribing: coordinator.activeWatchImportCaptureID == job.captureID
+                        )
+                    }
                     ForEach(timeline) { item in
                         switch item {
                         case .recoverable(let session):
-                            RecoverableVoiceNoteRow(
-                                session: session,
-                                // A capture that is actually running still
-                                // appears here; deleting it underneath the
-                                // recorder would fail the work in flight.
-                                canDelete: !coordinator.isCapturingVoiceNote(sessionID: session.id),
-                                canRetry: coordinator.canRetrySavedVoiceNote && session.canRetryVoiceNoteTranscription,
-                                action: { coordinator.recoverVoiceNoteFromDashboard(session) },
-                                onDelete: { Task { await coordinator.deleteRecoverableVoiceNote(session) } }
-                            )
+                            let isWatchInFlight = session.syncOrigin == .thisAppleWatch
+                                && (
+                                    [.transcriptionQueued, .transcribing].contains(session.phase)
+                                    || coordinator.isWatchImportActive(session.id)
+                                )
+                            if isWatchInFlight {
+                                WatchSyncingVoiceNoteRow(
+                                    captureID: session.id,
+                                    createdAt: session.createdAt,
+                                    isTranscribing: session.phase == .transcribing
+                                        || coordinator.activeWatchImportCaptureID == session.id
+                                )
+                            } else {
+                                RecoverableVoiceNoteRow(
+                                    session: session,
+                                    // A capture that is actually running still
+                                    // appears here; deleting it underneath the
+                                    // recorder would fail the work in flight.
+                                    canDelete: !coordinator.isCapturingVoiceNote(sessionID: session.id),
+                                    canRetry: coordinator.canRetrySavedVoiceNote && session.canRetryVoiceNoteTranscription,
+                                    action: { coordinator.recoverVoiceNoteFromDashboard(session) },
+                                    onDelete: { Task { await coordinator.deleteRecoverableVoiceNote(session) } }
+                                )
+                            }
                         case .completed(let result, let session):
                             let isNotepad = session?.startedAsNotepad == true
                             let hasPlayableAudio = !isNotepad
@@ -963,6 +1001,50 @@ private struct DictationHomeStatTile: View {
                     in: RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(value) \(label)")
+    }
+}
+
+private struct WatchSyncingVoiceNoteRow: View {
+    let captureID: UUID
+    let createdAt: Date
+    let isTranscribing: Bool
+
+    var body: some View {
+        HStack(spacing: MuesliTheme.spacing12) {
+            Image(systemName: "applewatch")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(MuesliTheme.brandBlue)
+                .frame(width: 36, height: 36)
+                .background(MuesliTheme.brandBlue.opacity(0.14))
+                .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
+                Text("From Apple Watch")
+                    .font(MuesliTheme.headline())
+                    .foregroundStyle(MuesliTheme.textPrimary)
+                Text(isTranscribing ? "Transcribing…" : "Queued — waiting to finish")
+                    .font(MuesliTheme.caption())
+                    .foregroundStyle(MuesliTheme.textSecondary)
+                Text(createdAt.formatted(date: .abbreviated, time: .shortened))
+                    .font(MuesliTheme.caption())
+                    .foregroundStyle(MuesliTheme.textTertiary)
+            }
+
+            Spacer(minLength: MuesliTheme.spacing8)
+
+            ProgressView()
+                .controlSize(.small)
+                .tint(MuesliTheme.brandBlue)
+        }
+        .padding(MuesliTheme.spacing16)
+        .background(MuesliTheme.surfacePrimary)
+        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous)
+                .strokeBorder(MuesliTheme.surfaceBorder, lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("dictation.watchSyncing.\(captureID.uuidString)")
     }
 }
 

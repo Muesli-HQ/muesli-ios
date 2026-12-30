@@ -55,6 +55,9 @@ extension DictationCoordinator {
             hasSyncedInitialWatchHistory = true
             watchRuntime.publishRecentWatchHistory()
         }
+        if !watchImportQueue.isEmpty {
+            prepareModelForWatchImportIfNeeded()
+        }
         drainWatchImportQueueIfIdle()
     }
 
@@ -85,7 +88,7 @@ extension DictationCoordinator {
             || isSelectedModelDownloadSuppressed
         {
             readiness = .engineBusy
-        } else if UIApplication.shared.applicationState != .active && !isKeyboardHotMicEngineReady {
+        } else if !isAppForegroundActiveForWatchImport && !isKeyboardHotMicEngineReady {
             readiness = .unavailable
         } else {
             readiness = .ready
@@ -114,8 +117,36 @@ extension DictationCoordinator {
 
     // MARK: - Serialized Watch Import Queue
 
+    var isAppForegroundActiveForWatchImport: Bool {
+        watchApplicationStateProvider() == .active
+    }
+
+    var shouldDeferWatchImportForBackgroundGPU: Bool {
+        !isAppForegroundActiveForWatchImport
+            && !selectedTranscriptionModel.supportsBackgroundWatchTranscription
+    }
+
+    func isWatchImportActive(_ sessionID: UUID) -> Bool {
+        activeWatchImportCaptureID == sessionID || watchImportQueue.contains(sessionID)
+    }
+
+    func queuedWatchVoiceNoteJobs(
+        matching sourceFilter: DictationSourceFilter,
+        excludingSessionIDs: Set<UUID>
+    ) -> [WatchImportJob] {
+        guard sourceFilter.includes(.thisAppleWatch) else { return [] }
+        return watchImportQueue.compactMap { captureID -> WatchImportJob? in
+            guard !excludingSessionIDs.contains(captureID),
+                  let job = watchRuntime.job(captureID: captureID),
+                  job.manifest?.kind == .quickDictation
+            else { return nil }
+            return job
+        }
+    }
+
     var canAcceptWatchImport: Bool {
-        (isTranscriptionModelReady || watchSegmentTranscriberOverride != nil)
+        !shouldDeferWatchImportForBackgroundGPU
+            && (isTranscriptionModelReady || watchSegmentTranscriberOverride != nil)
             && canSelectTranscriptionModelsFromKeyboard
             && !recordingStartupInProgress
             && !isImportingAudio
@@ -128,16 +159,21 @@ extension DictationCoordinator {
         else { return }
         watchImportQueue.append(captureID)
         watchRuntime.importSession.markTranscriptionQueued(captureID: captureID)
-        if !isTranscriptionModelReady,
-           watchSegmentTranscriberOverride == nil,
-           selectedTranscriptionModel.isDownloaded,
-           !isSelectedModelDownloadSuppressed,
-           !isRemovingTranscriptionModel,
-           !modelPreparation.isPreparing
-        {
-            prepareSelectedModel(reason: "watch_import")
-        }
+        prepareModelForWatchImportIfNeeded()
         drainWatchImportQueueIfIdle()
+    }
+
+    private func prepareModelForWatchImportIfNeeded() {
+        guard !shouldDeferWatchImportForBackgroundGPU,
+              !isTranscriptionModelReady,
+              watchSegmentTranscriberOverride == nil,
+              selectedTranscriptionModel.isDownloaded,
+              !isSelectedModelDownloadSuppressed,
+              !isRemovingTranscriptionModel,
+              !modelPreparation.isPreparing,
+              !isModelPrewarmInProgress
+        else { return }
+        prepareSelectedModel(reason: "watch_import")
     }
 
     func drainWatchImportQueueIfIdle() {
@@ -147,6 +183,11 @@ extension DictationCoordinator {
     }
 
     private func startWatchImportTranscription(captureID: UUID) {
+        guard !shouldDeferWatchImportForBackgroundGPU else {
+            deferWatchImportForForeground(captureID: captureID)
+            return
+        }
+
         guard let job = watchRuntime.job(captureID: captureID),
               let manifest = job.manifest,
               job.allExpectedSegmentsVerified,
@@ -162,15 +203,21 @@ extension DictationCoordinator {
         watchRuntime.importSession.markTranscriptionStarted(captureID: captureID)
         publishWatchAvailabilityIfChanged()
 
+        // Acquire the transcription background task synchronously before releasing
+        // any model-prepare background task so iOS has no gap to suspend in between.
+        let backgroundTaskID = beginTranscriptionBackgroundTask()
+
         activeWatchImportTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let backgroundTaskID = beginTranscriptionBackgroundTask()
+            var deferredForBackground = false
             defer {
                 endTranscriptionBackgroundTask(matching: backgroundTaskID)
                 activeWatchImportCaptureID = nil
                 activeWatchImportTask = nil
                 publishWatchAvailabilityIfChanged()
-                drainWatchImportQueueIfIdle()
+                if !deferredForBackground {
+                    drainWatchImportQueueIfIdle()
+                }
             }
 
             do {
@@ -195,18 +242,46 @@ extension DictationCoordinator {
                     )
                 }
             } catch is CancellationError {
-                // Keep staged files intact for subsequent drain.
-                if !watchImportQueue.contains(captureID) {
-                    watchImportQueue.insert(captureID, at: 0)
-                }
-                watchRuntime.importSession.markTranscriptionQueued(captureID: captureID)
+                deferredForBackground = true
+                deferWatchImportForForeground(captureID: captureID)
             } catch {
-                persistWatchImportFailure(
-                    captureID: captureID,
-                    manifest: manifest,
-                    reason: error.localizedDescription
-                )
+                if shouldDeferWatchImportError(error) {
+                    deferredForBackground = true
+                    deferWatchImportForForeground(captureID: captureID)
+                } else {
+                    persistWatchImportFailure(
+                        captureID: captureID,
+                        manifest: manifest,
+                        reason: error.localizedDescription
+                    )
+                }
             }
+        }
+    }
+
+    private func shouldDeferWatchImportError(_ error: Error) -> Bool {
+        if error is CohereGPUInterruptedError || error is QwenCleanupEngine.LeftForeground {
+            return true
+        }
+        return shouldDeferWatchImportForBackgroundGPU
+    }
+
+    /// Returns a Watch import cleanly to `.queued` when background GPU access or
+    /// background execution time is unavailable, keeping staged audio intact and
+    /// never failing an existing session into `.failed` / "Retry Transcription".
+    private func deferWatchImportForForeground(captureID: UUID) {
+        if !watchImportQueue.contains(captureID) {
+            watchImportQueue.insert(captureID, at: 0)
+        }
+        watchRuntime.importSession.markTranscriptionQueued(captureID: captureID)
+        if var existing = try? store.recordingSession(id: captureID),
+           existing.phase == .transcribing
+        {
+            existing.phase = .transcriptionQueued
+            existing.errorMessage = nil
+            existing.meetingOperationID = nil
+            try? store.saveSession(existing)
+            refreshHistory()
         }
     }
 
@@ -868,11 +943,13 @@ extension DictationCoordinator {
     }
 
     /// Runs voice-note cleanup for Watch imports without leaving `statusText` stuck on
-    /// `"Cleaning up"` after cleanup finishes.
+    /// `"Cleaning up"` after cleanup finishes. Skips Metal/MLX cleanup when backgrounded
+    /// so iOS background GPU denial never aborts an otherwise-complete Watch transcription.
     func cleanUpWatchVoiceNoteTranscript(
         _ text: String,
         cleaner: ((String) async -> String)? = nil
     ) async -> String {
+        guard isAppForegroundActiveForWatchImport else { return text }
         let priorStatusText = statusText
         defer {
             if statusText == "Cleaning up" {

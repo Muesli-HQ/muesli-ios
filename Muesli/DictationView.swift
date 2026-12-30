@@ -641,7 +641,8 @@ struct DictationView: View {
                                     // appears here; deleting it underneath the
                                     // recorder would fail the work in flight.
                                     canDelete: !coordinator.isCapturingVoiceNote(sessionID: session.id),
-                                    canRetry: coordinator.canRetrySavedVoiceNote && session.canRetryVoiceNoteTranscription,
+                                    canRetry: (coordinator.canRetrySavedVoiceNote && session.canRetryVoiceNoteTranscription)
+                                        || coordinator.canRetryFailedWatchImport(captureID: session.id),
                                     action: { coordinator.recoverVoiceNoteFromDashboard(session) },
                                     onDelete: { Task { await coordinator.deleteRecoverableVoiceNote(session) } }
                                 )
@@ -1085,8 +1086,12 @@ private struct RecoverableVoiceNoteRow: View {
     let onDelete: () -> Void
     @State private var isConfirmingDelete = false
 
+    private var hasRecoverableAudio: Bool {
+        session.audioFileName != nil || canRetry
+    }
+
     private var deleteMessage: String {
-        session.audioFileName == nil
+        !hasRecoverableAudio
             ? "The audio for this voice note is gone, so it cannot be transcribed. This removes it from local history."
             : "This removes the voice note, and its audio, from local history."
     }
@@ -1095,15 +1100,15 @@ private struct RecoverableVoiceNoteRow: View {
         HStack(spacing: MuesliTheme.spacing8) {
         Button(action: action) {
             HStack(spacing: MuesliTheme.spacing12) {
-                Image(systemName: session.audioFileName == nil ? "waveform.slash" : "waveform.badge.exclamationmark")
+                Image(systemName: !hasRecoverableAudio ? "waveform.slash" : "waveform.badge.exclamationmark")
                     .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(session.audioFileName == nil ? MuesliTheme.destructive : MuesliTheme.accent)
+                    .foregroundStyle(!hasRecoverableAudio ? MuesliTheme.destructive : MuesliTheme.accent)
                     .frame(width: 36, height: 36)
                     .background(MuesliTheme.accentSubtle)
                     .clipShape(Circle())
 
                 VStack(alignment: .leading, spacing: MuesliTheme.spacing4) {
-                    Text(session.audioFileName == nil ? "Audio unavailable"
+                    Text(!hasRecoverableAudio ? "Audio unavailable"
                          : (!session.isLongForm && [.transcriptionQueued, .transcribing].contains(session.phase))
                             ? "Transcribing"
                             : session.isLongForm ? "Needs transcription" : "Retry Transcription")
@@ -1989,7 +1994,7 @@ struct DictationAudioDetailView: View {
         .fileExporter(
             isPresented: $isFilesExporterPresented,
             document: audioDocument,
-            contentType: AudioFileDocument.contentType,
+            contentType: audioDocument?.contentType ?? AudioFileDocument.contentType(for: audioURL),
             defaultFilename: audioURL.lastPathComponent
         ) { result in
             switch result {
@@ -2046,18 +2051,31 @@ private struct DictationAudioMissingView: View {
     }
 }
 
-private struct AudioFileDocument: FileDocument {
-    static let contentType = UTType(filenameExtension: "wav") ?? .audio
-    static var readableContentTypes: [UTType] { [contentType] }
+struct AudioFileDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.mpeg4Audio, .wav, .audio] }
 
+    let contentType: UTType
     private var data: Data
+
+    static func contentType(for url: URL) -> UTType {
+        switch url.pathExtension.lowercased() {
+        case "m4a":
+            .mpeg4Audio
+        case "wav":
+            .wav
+        default:
+            UTType(filenameExtension: url.pathExtension) ?? .audio
+        }
+    }
 
     init(url: URL) throws {
         data = try Data(contentsOf: url)
+        contentType = Self.contentType(for: url)
     }
 
     init(configuration: ReadConfiguration) throws {
         data = configuration.file.regularFileContents ?? Data()
+        contentType = configuration.contentType
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {

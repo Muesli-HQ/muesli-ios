@@ -582,6 +582,141 @@ final class MeetingAndVoiceNoteReprocessTests: XCTestCase {
         XCTAssertNil(coordinator.startMeetingRecording(title: "Blocked Meeting"))
     }
 
+    func testRetranscribeMeetingPreservesConcurrentTitleAndManualNotesEdits() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorSummaries = defaults.object(forKey: MuesliPreferences.meetingSummariesEnabledKey)
+        defaults.set(true, forKey: MuesliPreferences.meetingSummariesEnabledKey)
+        defer { restoreDefault(priorSummaries, forKey: MuesliPreferences.meetingSummariesEnabledKey) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let sessionID = UUID()
+        let audioURL = try store.audioFileURL(fileName: store.audioFileName(sessionID: sessionID))
+        try writeSampleWAV(to: audioURL, durationSeconds: 0.35)
+
+        let originalTranscript = Transcript(sessionID: sessionID, text: "old transcript", engineIdentifier: "parakeet")
+        let session = RecordingSession(
+            id: sessionID,
+            kind: .meeting,
+            title: "Untitled Meeting",
+            phase: .completed,
+            audioFileName: audioURL.lastPathComponent,
+            keepsAudioRecording: true,
+            transcriptID: originalTranscript.id,
+            engineIdentifier: "parakeet",
+            manualNotes: "Initial note"
+        )
+        try store.saveTranscript(originalTranscript)
+        try store.saveSession(session)
+
+        let summaryStarted = LockedBox<Bool>(false)
+        let summaryGate = LockedBox<CheckedContinuation<MeetingSummaryResult, Error>?>(nil)
+
+        let coordinator = DictationCoordinator(store: store, watchRuntime: makeNoopWatchRuntime(store: store))
+        coordinator.retranscriptionOverride = { _ in
+            DetailedTranscriptionResult(text: "fresh retranscribed speech", duration: 0.35, tokens: [])
+        }
+        coordinator.retranscriptionDiarizerOverride = { _ in [] }
+        coordinator.meetingSummarizerOverride = { _, _, _, _ in
+            try await withCheckedThrowingContinuation { continuation in
+                summaryStarted.withLock { $0 = true }
+                summaryGate.withLock { $0 = continuation }
+            }
+        }
+
+        coordinator.retranscribeMeeting(sessionID: sessionID)
+        try await waitUntil { summaryStarted.withLock { $0 } }
+
+        // User concurrently edits BOTH title and manual notes while summarization is in flight.
+        coordinator.updateMeetingTitle(sessionID: sessionID, title: "User Renamed Mid-Flight")
+        coordinator.updateMeetingManualNotes(sessionID: sessionID, notes: "Edited mid-flight note")
+
+        let continuation = try XCTUnwrap(summaryGate.withLock { gate -> CheckedContinuation<MeetingSummaryResult, Error>? in
+            let current = gate
+            gate = nil
+            return current
+        })
+        continuation.resume(returning: MeetingSummaryResult(
+            notes: "## Fresh Summary\n- Refreshed.",
+            title: "AI Title That Must Not Overwrite User Edit",
+            backend: .openRouter,
+            model: "openrouter/free"
+        ))
+
+        try await waitUntil {
+            !coordinator.isRetranscribing(sessionID: sessionID)
+                && (try? store.transcript(for: sessionID))?.summaryState == .completed
+        }
+
+        let finalSession = try XCTUnwrap(try store.recordingSession(id: sessionID))
+        XCTAssertEqual(finalSession.title, "User Renamed Mid-Flight")
+        XCTAssertEqual(finalSession.manualNotes, "Edited mid-flight note")
+        XCTAssertEqual(try store.transcript(for: sessionID)?.summaryText, "## Fresh Summary\n- Refreshed.")
+    }
+
+    func testResummarizeSyncedMacMeetingPreservesCloudRecordName() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let macCloudID = "mac-meeting-cloud-42"
+        let macRecord = Muesli.SyncTextRecord(
+            id: macCloudID,
+            kind: .meeting,
+            title: "Mac Synced Standup",
+            text: "We synced on iOS Watch companion release readiness.",
+            speakerTranscript: "[00:00] Speaker 1: We synced on iOS Watch companion release readiness.",
+            summaryText: nil,
+            manualNotes: "Check release archive",
+            source: "macos",
+            localSource: "macos",
+            engineIdentifier: "parakeet",
+            createdAt: Date(timeIntervalSince1970: 1_400),
+            updatedAt: Date(timeIntervalSince1970: 1_500),
+            manualNotesUpdatedAt: Date(timeIntervalSince1970: 1_500),
+            startedAt: Date(timeIntervalSince1970: 1_400),
+            endedAt: Date(timeIntervalSince1970: 1_500),
+            durationSeconds: 100,
+            wordCount: 8,
+            isDeleted: false
+        )
+        _ = try store.upsertSyncedTextRecords([macRecord])
+
+        let syncedSession = try XCTUnwrap(
+            (try store.recordingSessions()).first { $0.cloudRecordName == macCloudID }
+        )
+        XCTAssertEqual(syncedSession.syncOrigin, .fromMac)
+
+        let coordinator = DictationCoordinator(store: store, watchRuntime: makeNoopWatchRuntime(store: store))
+        coordinator.meetingSummarizerOverride = { _, _, _, _ in
+            MeetingSummaryResult(
+                notes: "## Standup Summary\n- Watch companion ready.",
+                title: "Ignored AI Title",
+                backend: .openRouter,
+                model: "openrouter/free"
+            )
+        }
+
+        coordinator.resummarizeMeeting(sessionID: syncedSession.id)
+        try await waitUntil {
+            !coordinator.isResummarizingMeeting(syncedSession.id)
+                && (try? store.transcript(for: syncedSession.id))?.summaryState == .completed
+        }
+
+        let updatedSession = try XCTUnwrap(try store.recordingSession(id: syncedSession.id))
+        XCTAssertEqual(updatedSession.cloudRecordName, macCloudID)
+        XCTAssertEqual(updatedSession.title, "Mac Synced Standup")
+        XCTAssertEqual(updatedSession.syncOrigin, .fromMac)
+
+        let dirtySyncRecords = try store.textRecordsNeedingSync()
+        XCTAssertTrue(
+            dirtySyncRecords.contains { $0.id == macCloudID && $0.kind == .meeting },
+            "Re-summarizing a synced Mac meeting must preserve its original cloudRecordName for CloudKit sync"
+        )
+    }
+
     // MARK: - Helpers
 
     private func makeNoopWatchRuntime(store: Muesli.SharedStore) -> WatchSessionRuntime {

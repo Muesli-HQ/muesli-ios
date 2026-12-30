@@ -163,10 +163,60 @@ extension DictationCoordinator {
         !shouldDeferWatchImportForBackgroundGPU
             && (isTranscriptionModelReady || watchSegmentTranscriberOverride != nil)
             && canSelectTranscriptionModelsFromKeyboard
+            && !hasPendingNotepadTranscriptions
             && !recordingStartupInProgress
             && !isImportingAudio
             && activeWatchImportCaptureID == nil
             && retranscribingSessionIDs.isEmpty
+    }
+
+    /// Removes any queued/failed Watch import state and staged files for a capture
+    /// that the user deleted so it cannot resurrect on a later drain or relaunch.
+    func purgeWatchImportArtifacts(for captureID: UUID) {
+        watchImportQueue.removeAll { $0 == captureID }
+        watchRuntime.purgeJob(captureID: captureID)
+    }
+
+    func hasStagedWatchAudioForRetry(captureID: UUID) -> Bool {
+        guard let job = watchRuntime.job(captureID: captureID),
+              job.allExpectedSegmentsVerified,
+              let expectedCount = job.expectedSegmentCount,
+              expectedCount > 0
+        else { return false }
+        for index in 0..<expectedCount {
+            guard let url = try? store.watchStagedSegmentURL(captureID: captureID, index: index),
+                  FileManager.default.fileExists(atPath: url.path)
+            else { return false }
+        }
+        return true
+    }
+
+    func canRetryFailedWatchImport(captureID: UUID) -> Bool {
+        guard let job = watchRuntime.job(captureID: captureID),
+              job.state == .failed,
+              hasStagedWatchAudioForRetry(captureID: captureID),
+              !isWatchImportActive(captureID),
+              !isRecording,
+              !hasMeetingRecordingInProgress,
+              !isMeetingTranscribing,
+              !isRemovingTranscriptionModel
+        else { return false }
+        return true
+    }
+
+    func retryFailedWatchImport(captureID: UUID) {
+        guard canRetryFailedWatchImport(captureID: captureID) else { return }
+        watchRuntime.importSession.retryTranscription(captureID: captureID)
+        if var existing = try? store.activeRecordingSession(id: captureID),
+           existing.phase == .failed
+        {
+            existing.phase = .transcriptionQueued
+            existing.errorMessage = nil
+            existing.meetingOperationID = nil
+            try? store.saveSession(existing)
+            refreshHistory()
+        }
+        enqueueWatchImport(captureID)
     }
 
     func enqueueWatchImport(_ captureID: UUID) {
@@ -204,6 +254,19 @@ extension DictationCoordinator {
     }
 
     private func startWatchImportTranscription(captureID: UUID) {
+        // If a prior run already saved the completed session & transcript before
+        // crashing (e.g. after staging cleanup), reconcile directly to .completed
+        // rather than replaying or downgrading the capture to .failed.
+        if let completedSession = try? store.activeRecordingSession(id: captureID),
+           completedSession.phase == .completed,
+           let existingTranscript = try? store.transcript(for: captureID)
+        {
+            notifyWatchOfSessionTerminalState(session: completedSession, text: existingTranscript.text)
+            try? store.deleteWatchStagingDirectory(captureID: captureID)
+            drainWatchImportQueueIfIdle()
+            return
+        }
+
         let isInstantOnWatch = canCompleteWatchImportInstantly(captureID: captureID)
         guard isInstantOnWatch || !shouldDeferWatchImportForBackgroundGPU else {
             deferWatchImportForForeground(captureID: captureID)
@@ -227,15 +290,29 @@ extension DictationCoordinator {
         }
         publishWatchAvailabilityIfChanged()
 
-        // Acquire the transcription background task synchronously before releasing
-        // any model-prepare background task so iOS has no gap to suspend in between.
-        let backgroundTaskID = beginTranscriptionBackgroundTask()
+        // Instant on-Watch transcript saves use their own detached background task
+        // so they never clobber an active iPhone recording/transcription/retranscription
+        // background task assertion. Regular ASR imports own transcriptionBackgroundTask
+        // synchronously before any prepare assertion ends.
+        let instantBackgroundTaskID: UIBackgroundTaskIdentifier = isInstantOnWatch
+            ? Self.beginDetachedBackgroundTask(name: "MuesliWatchInstantImport")
+            : .invalid
+        let transcriptionBackgroundTaskID: UIBackgroundTaskIdentifier = isInstantOnWatch
+            ? .invalid
+            : beginTranscriptionBackgroundTask()
 
         activeWatchImportTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self else {
+                Self.endDetachedBackgroundTask(instantBackgroundTaskID)
+                return
+            }
             var deferredForBackground = false
             defer {
-                endTranscriptionBackgroundTask(matching: backgroundTaskID)
+                if isInstantOnWatch {
+                    Self.endDetachedBackgroundTask(instantBackgroundTaskID)
+                } else {
+                    endTranscriptionBackgroundTask(matching: transcriptionBackgroundTaskID)
+                }
                 activeWatchImportCaptureID = nil
                 activeWatchImportTask = nil
                 publishWatchAvailabilityIfChanged()
@@ -306,17 +383,25 @@ extension DictationCoordinator {
         var resolvedDuration = manifest.durationSeconds
 
         if expectedSegmentCount > 0 && keepsAudio {
-            let segmentURLs = try (0..<expectedSegmentCount).map { index in
-                try store.watchStagedSegmentURL(captureID: captureID, index: index)
-            }
-            let retainedURL = try store.newWatchAudioFileURL(sessionID: captureID)
-            let concatenation = try await WatchAudioConcatenator.concatenate(
-                segmentURLs: segmentURLs,
-                destinationURL: retainedURL
-            )
-            retainedFileName = retainedURL.lastPathComponent
-            if resolvedDuration <= 0 {
-                resolvedDuration = concatenation.totalDuration
+            do {
+                let segmentURLs = try (0..<expectedSegmentCount).map { index in
+                    try store.watchStagedSegmentURL(captureID: captureID, index: index)
+                }
+                let retainedURL = try store.newWatchAudioFileURL(sessionID: captureID)
+                let concatenation = try await WatchAudioConcatenator.concatenate(
+                    segmentURLs: segmentURLs,
+                    destinationURL: retainedURL
+                )
+                retainedFileName = retainedURL.lastPathComponent
+                if resolvedDuration <= 0 {
+                    resolvedDuration = concatenation.totalDuration
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Optional retained-audio copy is non-fatal; never discard an
+                // already-complete on-Watch transcript because of a file copy error.
+                retainedFileName = nil
             }
         }
 
@@ -363,9 +448,6 @@ extension DictationCoordinator {
             source: session.source
         )
         try store.saveResult(result)
-        try? store.deleteWatchStagingDirectory(captureID: captureID)
-        scheduleICloudSyncAfterLocalChange(reason: "watch_voice_note_completed")
-        refreshHistory()
 
         let summary = WatchResultSummary(
             captureID: captureID,
@@ -378,7 +460,11 @@ extension DictationCoordinator {
             transcriptPreview: cleaned,
             updatedAt: .now
         )
+        // Persist terminal .completed job state before deleting staged audio.
         watchRuntime.importSession.finishTranscription(summary)
+        try? store.deleteWatchStagingDirectory(captureID: captureID)
+        scheduleICloudSyncAfterLocalChange(reason: "watch_voice_note_completed")
+        refreshHistory()
     }
 
     private func shouldDeferWatchImportError(_ error: Error) -> Bool {
@@ -421,21 +507,33 @@ extension DictationCoordinator {
         let resolvedDuration = manifest.durationSeconds > 0 ? manifest.durationSeconds : concatenation.totalDuration
         let endedAt = manifest.endedAt ?? manifest.startedAt.addingTimeInterval(resolvedDuration)
 
-        var session = RecordingSession(
-            id: captureID,
-            requestID: captureID,
-            kind: .quickDictation,
-            title: manifest.title ?? RecordingSessionKind.quickDictation.title,
-            createdAt: manifest.startedAt,
-            startedAt: manifest.startedAt,
-            endedAt: endedAt,
-            phase: .transcribing,
-            audioFileName: retainedURL.lastPathComponent,
-            keepsAudioRecording: keepsAudio,
-            source: manifest.source.rawValue,
-            hasDurableAudioCheckpoint: true,
-            protectedAudioUntilTranscriptCompletes: true
-        )
+        var session: RecordingSession
+        if var existing = try? store.activeRecordingSession(id: captureID) {
+            existing.endedAt = endedAt
+            existing.phase = .transcribing
+            existing.audioFileName = retainedURL.lastPathComponent
+            existing.keepsAudioRecording = keepsAudio
+            existing.errorMessage = nil
+            existing.hasDurableAudioCheckpoint = true
+            existing.protectedAudioUntilTranscriptCompletes = true
+            session = existing
+        } else {
+            session = RecordingSession(
+                id: captureID,
+                requestID: captureID,
+                kind: .quickDictation,
+                title: manifest.title ?? RecordingSessionKind.quickDictation.title,
+                createdAt: manifest.startedAt,
+                startedAt: manifest.startedAt,
+                endedAt: endedAt,
+                phase: .transcribing,
+                audioFileName: retainedURL.lastPathComponent,
+                keepsAudioRecording: keepsAudio,
+                source: manifest.source.rawValue,
+                hasDurableAudioCheckpoint: true,
+                protectedAudioUntilTranscriptCompletes: true
+            )
+        }
         try store.saveSession(session)
         refreshHistory()
 
@@ -453,6 +551,12 @@ extension DictationCoordinator {
         try store.saveTranscript(transcript)
         cacheTranscript(transcript)
 
+        if let latest = try? store.activeRecordingSession(id: captureID) {
+            session.title = latest.title
+            session.scratchpadText = latest.scratchpadText
+            session.manualNotes = latest.manualNotes
+            session.cloudRecordName = latest.cloudRecordName
+        }
         session.phase = .completed
         session.transcriptID = transcript.id
         session.engineIdentifier = engineID
@@ -472,9 +576,6 @@ extension DictationCoordinator {
             source: session.source
         )
         try store.saveResult(result)
-        try? store.deleteWatchStagingDirectory(captureID: captureID)
-        scheduleICloudSyncAfterLocalChange(reason: "watch_voice_note_completed")
-        refreshHistory()
 
         let summary = WatchResultSummary(
             captureID: captureID,
@@ -487,7 +588,11 @@ extension DictationCoordinator {
             transcriptPreview: cleaned,
             updatedAt: .now
         )
+        // Persist terminal .completed job state before deleting staged audio.
         watchRuntime.importSession.finishTranscription(summary)
+        try? store.deleteWatchStagingDirectory(captureID: captureID)
+        scheduleICloudSyncAfterLocalChange(reason: "watch_voice_note_completed")
+        refreshHistory()
     }
 
     private func transcribeWatchMeeting(
@@ -505,20 +610,31 @@ extension DictationCoordinator {
         let endedAt = manifest.endedAt ?? manifest.startedAt.addingTimeInterval(resolvedDuration)
         let operationID = UUID()
 
-        var session = RecordingSession(
-            id: captureID,
-            requestID: nil,
-            kind: .meeting,
-            title: manifest.title ?? RecordingSessionKind.meeting.title,
-            createdAt: manifest.startedAt,
-            startedAt: manifest.startedAt,
-            endedAt: endedAt,
-            phase: .transcribing,
-            audioFileName: retainedURL.lastPathComponent,
-            keepsAudioRecording: keepsAudio,
-            source: manifest.source.rawValue,
-            meetingOperationID: operationID
-        )
+        var session: RecordingSession
+        if var existing = try? store.activeRecordingSession(id: captureID) {
+            existing.endedAt = endedAt
+            existing.phase = .transcribing
+            existing.audioFileName = retainedURL.lastPathComponent
+            existing.keepsAudioRecording = keepsAudio
+            existing.errorMessage = nil
+            existing.meetingOperationID = operationID
+            session = existing
+        } else {
+            session = RecordingSession(
+                id: captureID,
+                requestID: nil,
+                kind: .meeting,
+                title: manifest.title ?? RecordingSessionKind.meeting.title,
+                createdAt: manifest.startedAt,
+                startedAt: manifest.startedAt,
+                endedAt: endedAt,
+                phase: .transcribing,
+                audioFileName: retainedURL.lastPathComponent,
+                keepsAudioRecording: keepsAudio,
+                source: manifest.source.rawValue,
+                meetingOperationID: operationID
+            )
+        }
         try store.saveSession(session)
         refreshHistory()
 
@@ -530,6 +646,12 @@ extension DictationCoordinator {
             tokens: merged.tokens
         )
 
+        if let latest = try? store.activeRecordingSession(id: captureID) {
+            session.manualNotes = latest.manualNotes
+            session.title = latest.title
+            session.cloudRecordName = latest.cloudRecordName
+        }
+
         let finalized = try await finalizeWatchMeetingTranscript(
             session: session,
             text: text,
@@ -537,9 +659,19 @@ extension DictationCoordinator {
             audioURL: retainedURL
         )
         let engineID = watchSegmentTranscriberOverride == nil ? engine.identifier : "watch-test-engine"
+        if let latest = try? store.activeRecordingSession(id: captureID) {
+            session.manualNotes = latest.manualNotes
+            session.cloudRecordName = latest.cloudRecordName
+            if !Self.isDefaultMeetingTitle(latest.title) {
+                session.title = latest.title
+            } else {
+                session.title = finalized.resolvedTitle
+            }
+        } else {
+            session.title = finalized.resolvedTitle
+        }
         session.phase = .completed
         session.meetingOperationID = nil
-        session.title = finalized.resolvedTitle
         session.transcriptID = finalized.transcript.id
         session.engineIdentifier = engineID
         session.errorMessage = nil
@@ -553,9 +685,6 @@ extension DictationCoordinator {
             return
         }
         cacheTranscript(finalized.transcript)
-        try? store.deleteWatchStagingDirectory(captureID: captureID)
-        scheduleICloudSyncAfterLocalChange(reason: "watch_meeting_completed")
-        refreshHistory()
 
         let summary = WatchResultSummary(
             captureID: captureID,
@@ -568,7 +697,11 @@ extension DictationCoordinator {
             transcriptPreview: "",
             updatedAt: .now
         )
+        // Persist terminal .completed job state before deleting staged audio.
         watchRuntime.importSession.finishTranscription(summary)
+        try? store.deleteWatchStagingDirectory(captureID: captureID)
+        scheduleICloudSyncAfterLocalChange(reason: "watch_meeting_completed")
+        refreshHistory()
     }
 
     private func transcribeWatchOrderedSegments(
@@ -1035,14 +1168,21 @@ extension DictationCoordinator {
                 watchRuntime.importSession.retryTranscription(captureID: session.id)
                 watchRuntime.importSession.markTranscriptionStarted(captureID: session.id)
                 watchRuntime.importSession.finishTranscription(summary)
+                try? store.deleteWatchStagingDirectory(captureID: session.id)
                 return
             }
             if !existingJob.state.isTerminal {
                 watchRuntime.importSession.finishTranscription(summary)
+                if session.phase == .completed {
+                    try? store.deleteWatchStagingDirectory(captureID: session.id)
+                }
                 return
             }
         }
         watchRuntime.publishStandaloneResultSummary(summary)
+        if session.phase == .completed {
+            try? store.deleteWatchStagingDirectory(captureID: session.id)
+        }
     }
 
     private static func watchWordCount(_ text: String) -> Int {

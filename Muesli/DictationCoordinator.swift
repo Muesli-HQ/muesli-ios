@@ -283,6 +283,10 @@ final class DictationCoordinator {
         return !modelPreparation.isPreparing && !isModelPrewarmInProgress
     }
 
+    var hasPendingNotepadTranscriptions: Bool {
+        !pendingNotepadTranscriptions.isEmpty
+    }
+
     /// Nothing is recording or transcribing, so a model that isn't active
     /// can be deleted.
     var canRemoveInactiveModels: Bool {
@@ -905,11 +909,20 @@ final class DictationCoordinator {
         }
         switch VoiceNoteFailureLifecycleDisposition.resolve(for: session) {
         case .retryable:
+            if activeRemoteWatchCaptureID == session.id {
+                activeRemoteWatchCaptureID = nil
+                activeRemoteWatchKind = nil
+            }
             if case .failedRetryable(let activeID) = voiceNoteLifecycleState.phase,
                activeID == session.id {
+                publishWatchAvailabilityIfChanged(force: true)
                 return
             }
-            guard transitionVoiceNoteLifecycle(.transcriptionFailed(session.id)) else { return }
+            guard transitionVoiceNoteLifecycle(.transcriptionFailed(session.id)) else {
+                publishWatchAvailabilityIfChanged(force: true)
+                return
+            }
+            publishWatchAvailabilityIfChanged(force: true)
         case .finished:
             finishVoiceNoteLifecycle(sessionID: session.id)
         }
@@ -3206,6 +3219,7 @@ final class DictationCoordinator {
 
         // Last: the row is what the timeline is built from, so it is removed
         // only once everything derived from it is gone.
+        purgeWatchImportArtifacts(for: session.id)
         try store.deleteRecordingSession(id: session.id)
         recordingSessions.removeAll { $0.id == session.id }
     }
@@ -3594,12 +3608,25 @@ final class DictationCoordinator {
     func recoverVoiceNoteFromDashboard(_ session: RecordingSession) {
         if session.isLongForm {
             openLongVoiceNote(session)
+        } else if session.syncOrigin == .thisAppleWatch,
+                  canRetryFailedWatchImport(captureID: session.id),
+                  (!session.canRetryVoiceNoteTranscription || audioFileURL(for: session) == nil)
+        {
+            retryFailedWatchImport(captureID: session.id)
         } else {
             retryVoiceNoteTranscription(sessionID: session.id)
         }
     }
 
     func retryVoiceNoteTranscription(sessionID: UUID) {
+        if let session = try? store.activeRecordingSession(id: sessionID),
+           session.syncOrigin == .thisAppleWatch,
+           canRetryFailedWatchImport(captureID: sessionID),
+           (!session.canRetryVoiceNoteTranscription || audioFileURL(for: session) == nil)
+        {
+            retryFailedWatchImport(captureID: sessionID)
+            return
+        }
         transcribeSavedVoiceNote(sessionID: sessionID, isInitialImport: false)
     }
 
@@ -3751,6 +3778,8 @@ final class DictationCoordinator {
                 )
                 activeSession = nil
                 statusText = session.errorMessage ?? "Transcription interrupted"
+                publishWatchAvailabilityIfChanged(force: true)
+                drainWatchImportQueueIfIdle()
                 refreshHistory()
             } catch {
                 guard isCurrentVoiceNoteLifecycle(
@@ -3769,6 +3798,8 @@ final class DictationCoordinator {
                 )
                 activeSession = nil
                 statusText = session.errorMessage ?? "Transcription failed"
+                publishWatchAvailabilityIfChanged(force: true)
+                drainWatchImportQueueIfIdle()
                 refreshHistory()
                 AppTelemetry.failure(
                     "long_voice_note_transcription_failed",
@@ -3800,6 +3831,7 @@ final class DictationCoordinator {
             if let audioFileName = session.audioFileName {
                 try? store.deleteAudioFile(fileName: audioFileName)
             }
+            purgeWatchImportArtifacts(for: session.id)
             try store.deleteTranscript(for: session.id)
             removeCachedTranscript(for: session.id)
             try store.deleteRecordingSession(id: session.id)
@@ -5511,6 +5543,8 @@ final class DictationCoordinator {
                         transitionKeyboardSession(.requestFinished)
                     }
                     resumeKeyboardSessionKeeperIfNeeded()
+                    publishWatchAvailabilityIfChanged(force: true)
+                    drainWatchImportQueueIfIdle()
                     AppTelemetry.failure(
                         "dictation_failed",
                         domain: .audio,
@@ -5644,6 +5678,8 @@ final class DictationCoordinator {
                 activeSession = nil
                 transitionKeyboardSession(.requestFinished)
                 statusText = "Ready"
+                publishWatchAvailabilityIfChanged()
+                drainWatchImportQueueIfIdle()
                 refreshHistory()
                 saveKeyboardRuntimeStatus(
                     isActive: canStartKeyboardRequestsInBackground,
@@ -5689,6 +5725,12 @@ final class DictationCoordinator {
                 try? store.clearPendingCommand(matching: request.id)
                 transitionKeyboardSession(.requestFinished)
                 statusText = error.localizedDescription
+                if activeRemoteWatchCaptureID == request.id || activeRemoteWatchCaptureID == session.id {
+                    activeRemoteWatchCaptureID = nil
+                    activeRemoteWatchKind = nil
+                }
+                publishWatchAvailabilityIfChanged(force: true)
+                drainWatchImportQueueIfIdle()
                 saveKeyboardRuntimeStatus(
                     isActive: canStartKeyboardRequestsInBackground,
                     activeRequestID: nil,
@@ -6082,6 +6124,8 @@ final class DictationCoordinator {
                 transitionKeyboardSession(.requestFinished)
                 resumeKeyboardSessionKeeperIfNeeded()
                 statusText = "Ready"
+                publishWatchAvailabilityIfChanged()
+                drainWatchImportQueueIfIdle()
                 publishKeyboardSessionReadyIfAvailable()
                 if startedFromKeyboard {
                     keyboardMicActivity.showCompletion(sessionID: keyboardMicSession.id)
@@ -6181,6 +6225,12 @@ final class DictationCoordinator {
                 realtimeDictationCommittedText = ""
                 clearKeyboardLiveTranscript()
                 statusText = error.localizedDescription
+                if activeRemoteWatchCaptureID == request.id || activeRemoteWatchCaptureID == failedVoiceNoteSession?.id {
+                    activeRemoteWatchCaptureID = nil
+                    activeRemoteWatchKind = nil
+                }
+                publishWatchAvailabilityIfChanged(force: true)
+                drainWatchImportQueueIfIdle()
                 refreshHistory()
                 AppTelemetry.failure(
                     "dictation_failed",

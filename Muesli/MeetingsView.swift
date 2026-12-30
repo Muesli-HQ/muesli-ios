@@ -546,6 +546,7 @@ struct MeetingHistoryDestination: View {
                 canResummarize: coordinator.canResummarizeMeeting(session),
                 hasRetainedAudioForRetranscription: coordinator.hasRetainedAudioForRetranscription(session),
                 canRetranscribe: coordinator.canRetranscribeMeeting(session),
+                canRetryWatchImport: coordinator.canRetryFailedWatchImport(captureID: session.id),
                 reprocessError: coordinator.reprocessErrorBySessionID[session.id],
                 liveState: coordinator.voiceNoteLiveState,
                 statusText: coordinator.activeMeetingSessionID == session.id ? coordinator.effectiveMeetingStatusText : session.phase.title,
@@ -554,6 +555,7 @@ struct MeetingHistoryDestination: View {
                 modelName: coordinator.selectedTranscriptionModel.shortName,
                 onPrepareModel: coordinator.prepareModel,
                 onTranscribe: { coordinator.transcribeSession(session) },
+                onRetryWatchImport: { coordinator.retryFailedWatchImport(captureID: session.id) },
                 onResummarize: { coordinator.resummarizeMeeting(sessionID: session.id) },
                 onRetranscribe: { coordinator.retranscribeMeeting(sessionID: session.id) },
                 onDismissReprocessError: { coordinator.clearReprocessError(for: session.id) },
@@ -617,7 +619,10 @@ private struct MeetingBrowserItem: Identifiable {
     }
 
     private static func preferredCopyText(for session: RecordingSession, transcript: Transcript?) -> String {
-        if let summary = transcript?.summaryText?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+        if DictationCoordinator.hasValidMeetingSummary(transcript),
+           let summary = transcript?.summaryText?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !summary.isEmpty
+        {
             return summary
         }
         if let manualNotes = session.manualNotes?.trimmingCharacters(in: .whitespacesAndNewlines), !manualNotes.isEmpty {
@@ -964,6 +969,7 @@ private struct MeetingSessionDetailView: View {
     let canResummarize: Bool
     let hasRetainedAudioForRetranscription: Bool
     let canRetranscribe: Bool
+    let canRetryWatchImport: Bool
     let reprocessError: String?
     let liveState: VoiceNoteLiveState
     let statusText: String
@@ -972,6 +978,7 @@ private struct MeetingSessionDetailView: View {
     let modelName: String
     let onPrepareModel: () -> Void
     let onTranscribe: () -> Void
+    let onRetryWatchImport: () -> Void
     let onResummarize: () -> Void
     let onRetranscribe: () -> Void
     let onDismissReprocessError: () -> Void
@@ -1521,6 +1528,23 @@ private struct MeetingSessionDetailView: View {
             }
             .buttonStyle(MuesliPressableButtonStyle())
             .disabled(!modelPreparation.isReady)
+        } else if session.phase == .failed && canRetryWatchImport {
+            ModelReadinessView(state: modelPreparation, modelName: modelName, retry: onPrepareModel)
+            Button(action: onRetryWatchImport) {
+                Label("Retry Watch Transcription", systemImage: "arrow.clockwise")
+                    .font(MuesliTheme.headline())
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .foregroundStyle(.white)
+                    .muesliProminentGlass(
+                        RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous),
+                        tint: MuesliTheme.accent
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium, style: .continuous))
+            }
+            .buttonStyle(MuesliPressableButtonStyle())
+            .disabled(!modelPreparation.isReady)
+            .accessibilityIdentifier("meetingDetail.retryWatchImportButton")
         } else {
             transcriptActionsSection
         }
@@ -1783,7 +1807,7 @@ private struct MeetingSessionDetailView: View {
     }
 
     private var contentSectionTitle: String {
-        if transcript?.summaryText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+        if hasMeetingSummary {
             return "Generated Notes"
         }
         if canStopRecording || isProcessingCurrentMeeting || transcript != nil {
@@ -2657,9 +2681,25 @@ private extension Transcript {
     func text(for tab: MeetingContentTab) -> String {
         switch tab {
         case .notes:
-            return summaryText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? text
+            if DictationCoordinator.hasValidMeetingSummary(self),
+               let summary = summaryText?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !summary.isEmpty
+            {
+                return summary
+            }
+            if let speakers = speakerTranscript?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !speakers.isEmpty
+            {
+                return speakers
+            }
+            return text
         case .speakers:
-            return speakerTranscript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? text
+            if let speakers = speakerTranscript?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !speakers.isEmpty
+            {
+                return speakers
+            }
+            return text
         case .raw:
             return text
         }

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import UniformTypeIdentifiers
 import WatchShared
 import XCTest
 @testable import Muesli
@@ -958,6 +959,508 @@ final class WatchImportIntegrationTests: XCTestCase {
             .appendingPathComponent("WatchImportStaging", isDirectory: true)
             .appendingPathComponent(hybridID.uuidString, isDirectory: true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDir.path))
+    }
+
+    func testRecentWatchResultSummariesExcludesDeletedSessionTombstones() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.watchSegmentTranscriberOverride = { _ in
+            DetailedTranscriptionResult(text: "note to delete", duration: 0.3, tokens: [])
+        }
+
+        let deletedCaptureID = UUID()
+        let data = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        try deliverSingleSegmentCapture(captureID: deletedCaptureID, data: data, kind: .quickDictation, to: runtime)
+        try await waitUntil { runtime.job(captureID: deletedCaptureID)?.state == .completed }
+
+        // Soft-delete the RecordingSession row while leaving the terminal watch_import_jobs row.
+        try store.deleteRecordingSession(id: deletedCaptureID)
+
+        // Add an unrelated failed watch_import_jobs row that never created a RecordingSession.
+        let orphanFailedID = UUID()
+        try store.saveWatchImportJob(Muesli.PersistedWatchImportJob(
+            captureID: orphanFailedID,
+            kind: WatchCaptureKind.quickDictation.rawValue,
+            source: WatchCaptureSource.watch.rawValue,
+            state: WatchImportState.failed.rawValue,
+            expectedSegmentCount: 1,
+            sessionID: orphanFailedID,
+            manifestPayload: nil,
+            resultPayload: nil,
+            failureReason: "Missing staged segments",
+            updatedAt: .now,
+            payload: Data()
+        ))
+
+        let summaries = try store.recentWatchResultSummaries(limit: 20)
+        XCTAssertFalse(
+            summaries.contains { $0.captureID == deletedCaptureID },
+            "Deleted Watch captures must not resurface from watch_import_jobs fallback"
+        )
+        XCTAssertTrue(
+            summaries.contains { $0.captureID == orphanFailedID && !$0.isCompleted },
+            "Terminal watch_import_jobs without any RecordingSession must still appear in Watch history"
+        )
+    }
+
+    func testDeletingQueuedWatchMeetingPurgesImportArtifactsSoItNeverResurrects() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorModel = defaults.object(forKey: MuesliPreferences.transcriptionModelKey)
+        let priorRemoved = defaults.object(forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        defer {
+            restoreDefault(priorModel, forKey: MuesliPreferences.transcriptionModelKey)
+            restoreDefault(priorRemoved, forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        let appState = LockedBox<UIApplication.State>(.background)
+        let transcribeCalls = LockedBox<Int>(0)
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.selectedTranscriptionModel = .cohereTranscribe2
+        coordinator.watchApplicationStateProvider = { appState.withLock { $0 } }
+        coordinator.watchSegmentTranscriberOverride = { _ in
+            transcribeCalls.withLock { $0 += 1 }
+            return DetailedTranscriptionResult(text: "should never run", duration: 0.3, tokens: [])
+        }
+
+        let captureID = UUID()
+        let data = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        try deliverSingleSegmentCapture(captureID: captureID, data: data, kind: .meeting, to: runtime)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(coordinator.watchImportQueue.contains(captureID))
+
+        // Persist a queued meeting session (e.g. after a mid-flight deferral) and delete it.
+        let queuedSession = Muesli.RecordingSession(
+            id: captureID,
+            kind: .meeting,
+            title: "Queued Watch Meeting",
+            phase: .transcriptionQueued,
+            source: "watch"
+        )
+        try store.saveSession(queuedSession)
+        XCTAssertTrue(coordinator.deleteMeeting(queuedSession))
+
+        // Verify queue, SQLite job, and staging directory are purged.
+        XCTAssertFalse(coordinator.watchImportQueue.contains(captureID))
+        XCTAssertNil(try store.watchImportJob(captureID: captureID))
+        let stagingDir = directory
+            .appendingPathComponent("Recordings", isDirectory: true)
+            .appendingPathComponent("WatchImportStaging", isDirectory: true)
+            .appendingPathComponent(captureID.uuidString, isDirectory: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDir.path))
+
+        // Returning to foreground must never resurrect or transcribe the deleted Watch meeting.
+        appState.withLock { $0 = .active }
+        coordinator.refreshWatchConnectivityState()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(transcribeCalls.withLock { $0 }, 0)
+        XCTAssertNil(try store.activeRecordingSession(id: captureID))
+    }
+
+    func testCompletedSessionReconcilesImportJobInsteadOfFailingWhenStagingMissing() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        let captureID = UUID()
+        let data = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        try deliverSingleSegmentCapture(captureID: captureID, data: data, kind: .quickDictation, to: runtime)
+
+        // Simulate a crash that left the RecordingSession + Transcript completed and staging deleted
+        // before WatchImportSession persisted .completed.
+        let transcript = Muesli.Transcript(sessionID: captureID, text: "already saved transcript", engineIdentifier: "tinyasr")
+        let completedSession = Muesli.RecordingSession(
+            id: captureID,
+            requestID: captureID,
+            kind: .quickDictation,
+            title: "Already Done",
+            phase: .completed,
+            transcriptID: transcript.id,
+            engineIdentifier: "tinyasr",
+            source: "watch"
+        )
+        try store.saveTranscript(transcript)
+        try store.saveSession(completedSession)
+        try store.deleteWatchStagingDirectory(captureID: captureID)
+
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.watchSegmentTranscriberOverride = { _ in
+            XCTFail("Already-completed session must reconcile without re-running ASR")
+            return DetailedTranscriptionResult(text: "", duration: 0, tokens: [])
+        }
+        coordinator.drainWatchImportQueueIfIdle()
+
+        try await waitUntil { runtime.job(captureID: captureID)?.state == .completed }
+        XCTAssertEqual(try store.recordingSession(id: captureID)?.phase, .completed)
+    }
+
+    func testRetryFailedWatchImportReusesStagedAudioWhenRetentionIsOffAndCleansStagingOnSuccess() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorKeepDictation = defaults.object(forKey: MuesliPreferences.keepDictationAudioRecordingsKey)
+        defaults.set(false, forKey: MuesliPreferences.keepDictationAudioRecordingsKey)
+        defer { restoreDefault(priorKeepDictation, forKey: MuesliPreferences.keepDictationAudioRecordingsKey) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        struct FirstAttemptFailure: LocalizedError {
+            var errorDescription: String? { "Transient ASR error" }
+        }
+        let attempts = LockedBox<Int>(0)
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.watchSegmentTranscriberOverride = { _ in
+            let attempt = attempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 { throw FirstAttemptFailure() }
+            return DetailedTranscriptionResult(text: "retried from staged audio", duration: 0.3, tokens: [])
+        }
+
+        let captureID = UUID()
+        let data = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        try deliverSingleSegmentCapture(captureID: captureID, data: data, kind: .quickDictation, to: runtime)
+
+        try await waitUntil { runtime.job(captureID: captureID)?.state == .failed }
+
+        // Even if the retained audioFileName was nil (retention off), staged Watch audio allows retry.
+        var failedSession = try XCTUnwrap(try store.recordingSession(id: captureID))
+        failedSession.audioFileName = nil
+        try store.saveSession(failedSession)
+
+        XCTAssertTrue(coordinator.canRetryFailedWatchImport(captureID: captureID))
+        coordinator.retryFailedWatchImport(captureID: captureID)
+
+        try await waitUntil { runtime.job(captureID: captureID)?.state == .completed }
+
+        XCTAssertEqual(attempts.withLock { $0 }, 2)
+        XCTAssertEqual(try store.recordingSession(id: captureID)?.phase, .completed)
+        XCTAssertEqual(try store.completedResult(for: captureID)?.text, "Retried from staged audio")
+        let stagingDir = directory
+            .appendingPathComponent("Recordings", isDirectory: true)
+            .appendingPathComponent("WatchImportStaging", isDirectory: true)
+            .appendingPathComponent(captureID.uuidString, isDirectory: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDir.path))
+    }
+
+    func testOnWatchTranscriptNonFatalAudioCopyFailureStillCompletesTranscript() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorKeepDictation = defaults.object(forKey: MuesliPreferences.keepDictationAudioRecordingsKey)
+        defaults.set(true, forKey: MuesliPreferences.keepDictationAudioRecordingsKey)
+        defer { restoreDefault(priorKeepDictation, forKey: MuesliPreferences.keepDictationAudioRecordingsKey) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+
+        let captureID = UUID()
+        // Corrupt bytes (valid SHA-256 so staging succeeds, but invalid M4A so WatchAudioConcatenator throws).
+        let corruptAudio = Data("not-a-valid-m4a-file".utf8)
+        let descriptor = WatchAudioSegmentDescriptor(
+            captureID: captureID,
+            index: 0,
+            byteCount: corruptAudio.count,
+            sha256Hex: WatchIntegrity.sha256Hex(corruptAudio),
+            format: WatchAudioFormat(sampleRateHz: 16_000, channelCount: 1, bitRatebps: 32_000),
+            isFinal: true
+        )
+        _ = runtime.receiveFastFileData(try WatchFastFileFrame.encode(
+            envelope: try WatchTransportEnvelope.encode(descriptor, type: .segmentDescriptor),
+            fileData: corruptAudio
+        ))
+        let manifest = WatchCaptureManifest(
+            captureID: captureID,
+            kind: .quickDictation,
+            captureDevice: .watchMicrophone,
+            title: "Resilient Instant Note",
+            startedAt: Date(timeIntervalSince1970: 6_000),
+            endedAt: Date(timeIntervalSince1970: 6_002),
+            durationSeconds: 2.0,
+            source: .watch,
+            expectedFinalSegmentCount: 1,
+            isFinal: true,
+            onWatchTranscript: "on watch transcript survives audio copy failure",
+            onWatchEngineIdentifier: "tinyasr-watch"
+        )
+        runtime.importSession.receive(try WatchTransportEnvelope.encode(manifest, type: .manifest))
+
+        try await waitUntil { runtime.job(captureID: captureID)?.state == .completed }
+        XCTAssertNil(coordinator.activeWatchImportCaptureID)
+
+        let session = try XCTUnwrap(try store.recordingSession(id: captureID))
+        XCTAssertEqual(session.phase, .completed)
+        XCTAssertNil(session.audioFileName)
+        XCTAssertFalse(session.keepsAudioRecording)
+        XCTAssertEqual(
+            try store.completedResult(for: captureID)?.text,
+            "On watch transcript survives audio copy failure"
+        )
+    }
+
+    func testDeferredWatchMeetingRestartPreservesUserEditedTitleAndManualNotes() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let defaults = UserDefaults.standard
+        let priorSummaries = defaults.object(forKey: MuesliPreferences.meetingSummariesEnabledKey)
+        let priorModel = defaults.object(forKey: MuesliPreferences.transcriptionModelKey)
+        let priorRemoved = defaults.object(forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        defaults.set(false, forKey: MuesliPreferences.meetingSummariesEnabledKey)
+        defer {
+            restoreDefault(priorSummaries, forKey: MuesliPreferences.meetingSummariesEnabledKey)
+            restoreDefault(priorModel, forKey: MuesliPreferences.transcriptionModelKey)
+            restoreDefault(priorRemoved, forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey)
+        }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+        hub.phoneReceiver = runtime.importSession
+
+        let appState = LockedBox<UIApplication.State>(.active)
+        let attempts = LockedBox<Int>(0)
+        let coordinator = DictationCoordinator(store: store, watchRuntime: runtime)
+        coordinator.selectedTranscriptionModel = .cohereTranscribe2
+        coordinator.watchApplicationStateProvider = { appState.withLock { $0 } }
+        coordinator.watchDiarizerOverride = { _ in [] }
+        coordinator.watchSegmentTranscriberOverride = { _ in
+            let attempt = attempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                throw CohereGPUInterruptedError()
+            }
+            return DetailedTranscriptionResult(text: "meeting recovered cleanly", duration: 0.3, tokens: [])
+        }
+
+        let captureID = UUID()
+        let data = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        try deliverSingleSegmentCapture(captureID: captureID, data: data, kind: .meeting, to: runtime)
+
+        try await waitUntil {
+            attempts.withLock { $0 } == 1
+                && coordinator.activeWatchImportCaptureID == nil
+                && coordinator.watchImportQueue.contains(captureID)
+        }
+
+        // User edits title & manual notes while deferred in .transcriptionQueued.
+        coordinator.updateMeetingTitle(sessionID: captureID, title: "User Edited Watch Meeting")
+        coordinator.updateMeetingManualNotes(sessionID: captureID, notes: "Preserved manual notes")
+
+        appState.withLock { $0 = .active }
+        coordinator.refreshWatchConnectivityState()
+
+        try await waitUntil { runtime.job(captureID: captureID)?.state == .completed }
+
+        let session = try XCTUnwrap(try store.recordingSession(id: captureID))
+        XCTAssertEqual(session.title, "User Edited Watch Meeting")
+        XCTAssertEqual(session.manualNotes, "Preserved manual notes")
+    }
+
+    func testAudioFileDocumentUsesMPEG4AudioForM4AAndWAVForWAV() {
+        XCTAssertEqual(
+            AudioFileDocument.contentType(for: URL(fileURLWithPath: "/tmp/session-1.m4a")),
+            .mpeg4Audio
+        )
+        XCTAssertEqual(
+            AudioFileDocument.contentType(for: URL(fileURLWithPath: "/tmp/session-1.wav")),
+            .wav
+        )
+    }
+
+    func testSingleJobTransactionalPersistenceAndFailedPersistWithholdsImportComplete() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+
+        // 1. Atomic single-job persistence writes only the changed job + segments.
+        let existingID = UUID()
+        try store.saveWatchImportJobAndSegments(
+            Muesli.PersistedWatchImportJob(
+                captureID: existingID,
+                kind: WatchCaptureKind.quickDictation.rawValue,
+                source: WatchCaptureSource.watch.rawValue,
+                state: WatchImportState.completed.rawValue,
+                expectedSegmentCount: 1,
+                sessionID: existingID,
+                manifestPayload: nil,
+                resultPayload: nil,
+                failureReason: nil,
+                updatedAt: Date(timeIntervalSince1970: 1_000),
+                payload: Data()
+            ),
+            segments: []
+        )
+
+        let hub = MockWatchTransportHub()
+        let persistedCaptureIDs = LockedBox<[UUID]>([])
+        let shouldPersistSucceed = LockedBox<Bool>(false)
+        let stagedIDs = LockedBox<[UUID]>([])
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false,
+            persistJobOverride: { job in
+                persistedCaptureIDs.withLock { $0.append(job.captureID) }
+                return shouldPersistSucceed.withLock { $0 }
+            }
+        )
+        runtime.onStaged = { captureID in
+            stagedIDs.withLock { $0.append(captureID) }
+        }
+
+        // 2. When SQLite persistence fails, job state rolls back, .importComplete is withheld,
+        //    onStaged is NOT invoked, and .retryLater receipt is returned.
+        let captureID = UUID()
+        let segmentData = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        let descriptor = WatchAudioSegmentDescriptor(
+            captureID: captureID,
+            index: 0,
+            byteCount: segmentData.count,
+            sha256Hex: WatchIntegrity.sha256Hex(segmentData),
+            format: WatchAudioFormat(sampleRateHz: 16_000, channelCount: 1, bitRatebps: 32_000),
+            isFinal: true
+        )
+        let frame = try WatchFastFileFrame.encode(
+            envelope: try WatchTransportEnvelope.encode(descriptor, type: .segmentDescriptor),
+            fileData: segmentData
+        )
+        let replyData = runtime.receiveFastFileData(frame)
+        let replyEnvelope = try XCTUnwrap(WatchFastFileFrame.decodeEnvelope(replyData))
+        let receipt = try replyEnvelope.decode(WatchTransferReceipt.self)
+        XCTAssertEqual(receipt.verdict, .rejected)
+        XCTAssertEqual(receipt.reason, .retryLater)
+        XCTAssertTrue(runtime.job(captureID: captureID)?.verifiedSegments.isEmpty ?? true)
+        XCTAssertTrue(stagedIDs.withLock { $0 }.isEmpty)
+        XCTAssertEqual(persistedCaptureIDs.withLock { $0 }, [captureID])
+        // Pre-existing unrelated historical job remained untouched.
+        XCTAssertEqual(try store.watchImportJob(captureID: existingID)?.state, "completed")
+
+        // 3. Stale out-of-order writes with an older updatedAt cannot regress a newer persisted job.
+        try store.saveWatchImportJobAndSegments(
+            Muesli.PersistedWatchImportJob(
+                captureID: existingID,
+                kind: WatchCaptureKind.quickDictation.rawValue,
+                source: WatchCaptureSource.watch.rawValue,
+                state: WatchImportState.transcribing.rawValue,
+                expectedSegmentCount: 1,
+                sessionID: existingID,
+                manifestPayload: nil,
+                resultPayload: nil,
+                failureReason: nil,
+                updatedAt: Date(timeIntervalSince1970: 900),
+                payload: Data()
+            ),
+            segments: []
+        )
+        XCTAssertEqual(try store.watchImportJob(captureID: existingID)?.state, "completed")
+    }
+
+    func testCorruptDuplicateSegmentPreservesVerifiedStagedAudioOnDisk() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = Muesli.SharedStore(containerURL: directory)
+        let hub = MockWatchTransportHub()
+        let runtime = WatchSessionRuntime(
+            store: store,
+            transportSink: hub.makePhoneSink(),
+            usesLiveWCSession: false
+        )
+
+        let captureID = UUID()
+        let validData = try makeAACSegmentData(durationSeconds: 0.3, frequency: 440)
+        let validDescriptor = WatchAudioSegmentDescriptor(
+            captureID: captureID,
+            index: 0,
+            byteCount: validData.count,
+            sha256Hex: WatchIntegrity.sha256Hex(validData),
+            format: WatchAudioFormat(sampleRateHz: 16_000, channelCount: 1, bitRatebps: 32_000),
+            isFinal: true
+        )
+        let validFrame = try WatchFastFileFrame.encode(
+            envelope: try WatchTransportEnvelope.encode(validDescriptor, type: .segmentDescriptor),
+            fileData: validData
+        )
+        let firstReply = try XCTUnwrap(WatchFastFileFrame.decodeEnvelope(runtime.receiveFastFileData(validFrame)))
+        XCTAssertEqual(try firstReply.decode(WatchTransferReceipt.self).verdict, .accepted)
+
+        let stagedURL = try store.watchStagedSegmentURL(captureID: captureID, index: 0)
+        XCTAssertEqual(try Data(contentsOf: stagedURL), validData)
+
+        // Send a corrupt duplicate for index 0 via fast-path AND reliable file path.
+        let corruptBytes = Data(repeating: 0xAA, count: validData.count)
+        let corruptFrame = try WatchFastFileFrame.encode(
+            envelope: try WatchTransportEnvelope.encode(validDescriptor, type: .segmentDescriptor),
+            fileData: corruptBytes
+        )
+        let corruptReply = try XCTUnwrap(WatchFastFileFrame.decodeEnvelope(runtime.receiveFastFileData(corruptFrame)))
+        let corruptReceipt = try corruptReply.decode(WatchTransferReceipt.self)
+        XCTAssertEqual(corruptReceipt.verdict, .rejected)
+        XCTAssertEqual(corruptReceipt.reason, .integrityMismatch)
+
+        runtime.importSession.receiveFile(
+            WatchFilePayload(suggestedName: "000000.m4a", data: corruptBytes),
+            envelope: try WatchTransportEnvelope.encode(validDescriptor, type: .segmentDescriptor)
+        )
+
+        // Staged verified bytes on disk MUST remain completely intact!
+        XCTAssertEqual(try Data(contentsOf: stagedURL), validData)
     }
 
     // MARK: - Helpers

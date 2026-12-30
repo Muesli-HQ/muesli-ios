@@ -18,7 +18,7 @@ enum ReprocessError: Error, LocalizedError, Equatable {
 extension DictationCoordinator {
     // MARK: - Meeting Title & Summary Helpers
 
-    static func isDefaultMeetingTitle(_ title: String?) -> Bool {
+    nonisolated static func isDefaultMeetingTitle(_ title: String?) -> Bool {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty else { return true }
         let normalized = trimmed.lowercased()
@@ -27,7 +27,7 @@ extension DictationCoordinator {
             || normalized == RecordingSessionKind.meeting.title.lowercased()
     }
 
-    static func hasValidMeetingSummary(_ transcript: Transcript?) -> Bool {
+    nonisolated static func hasValidMeetingSummary(_ transcript: Transcript?) -> Bool {
         guard let transcript,
               let text = transcript.summaryText?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty
@@ -209,6 +209,7 @@ extension DictationCoordinator {
             && !hasMeetingRecordingInProgress
             && !isMeetingTranscribing
             && !voiceNoteLifecycleState.isWorkActive
+            && !hasPendingNotepadTranscriptions
             && activeRequest == nil
             && activeWatchImportCaptureID == nil
             && !isImportingAudio
@@ -298,7 +299,7 @@ extension DictationCoordinator {
                     diarizationErrorMessage = error.localizedDescription
                 }
 
-                guard var latestSession = try? self.store.activeRecordingSession(id: sessionID) else {
+                guard let preSummarySession = try? self.store.activeRecordingSession(id: sessionID) else {
                     return
                 }
                 let previousTranscript = try? self.store.transcript(for: sessionID)
@@ -308,29 +309,29 @@ extension DictationCoordinator {
                 var summaryBackend = previousTranscript?.summaryBackend
                 var summaryModel = previousTranscript?.summaryModel
                 var summaryErrorMessage = previousTranscript?.summaryErrorMessage
-                var resolvedTitle = latestSession.title
+                var candidateSummaryTitle: String?
 
                 if MuesliPreferences.meetingSummariesEnabled {
                     try Task.checkCancellation()
                     let summarySource = speakerTranscript?.isEmpty == false ? speakerTranscript! : text
                     let configuration = MeetingSummaryConfiguration.current()
-                    let promptTitle = Self.isDefaultMeetingTitle(latestSession.title)
-                        ? latestSession.kind.title
-                        : (latestSession.title ?? latestSession.kind.title)
+                    let promptTitle = Self.isDefaultMeetingTitle(preSummarySession.title)
+                        ? preSummarySession.kind.title
+                        : (preSummarySession.title ?? preSummarySession.kind.title)
                     do {
                         let summary: MeetingSummaryResult
                         if let override = self.meetingSummarizerOverride {
                             summary = try await override(
                                 summarySource,
                                 promptTitle,
-                                latestSession.manualNotes,
+                                preSummarySession.manualNotes,
                                 configuration
                             )
                         } else {
                             summary = try await MeetingSummaryClient.summarize(
                                 transcript: summarySource,
                                 meetingTitle: promptTitle,
-                                manualNotesToRetain: latestSession.manualNotes,
+                                manualNotesToRetain: preSummarySession.manualNotes,
                                 configuration: configuration
                             )
                         }
@@ -340,9 +341,9 @@ extension DictationCoordinator {
                         summaryBackend = summary.backend.rawValue
                         summaryModel = summary.model
                         summaryErrorMessage = nil
-                        let candidateTitle = summary.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if Self.isDefaultMeetingTitle(latestSession.title), !candidateTitle.isEmpty {
-                            resolvedTitle = candidateTitle
+                        let trimmedTitle = summary.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmedTitle.isEmpty {
+                            candidateSummaryTitle = trimmedTitle
                         }
                     } catch is CancellationError {
                         throw CancellationError()
@@ -357,12 +358,18 @@ extension DictationCoordinator {
                     }
                 }
 
+                // Reload after all awaits so any concurrent user edits to title,
+                // manualNotes, or cloudRecordName are strictly preserved.
+                guard var freshSession = try? self.store.activeRecordingSession(id: sessionID) else {
+                    return
+                }
+                let latestTranscript = try? self.store.transcript(for: sessionID)
                 let engineID = self.retranscriptionOverride == nil ? self.engine.identifier : "retranscribe-test-engine"
                 let updatedTranscript = Transcript(
-                    id: previousTranscript?.id ?? UUID(),
+                    id: latestTranscript?.id ?? previousTranscript?.id ?? UUID(),
                     sessionID: sessionID,
                     text: text,
-                    createdAt: previousTranscript?.createdAt ?? latestSession.createdAt,
+                    createdAt: latestTranscript?.createdAt ?? previousTranscript?.createdAt ?? freshSession.createdAt,
                     engineIdentifier: engineID,
                     speakerTranscript: speakerTranscript,
                     summaryText: summaryText,
@@ -376,18 +383,20 @@ extension DictationCoordinator {
                 try self.store.saveTranscript(updatedTranscript)
                 self.cacheTranscript(updatedTranscript)
 
-                latestSession.phase = .completed
-                latestSession.title = resolvedTitle
-                latestSession.transcriptID = updatedTranscript.id
-                latestSession.engineIdentifier = engineID
-                latestSession.errorMessage = nil
-                latestSession.meetingOperationID = nil
+                freshSession.phase = .completed
+                if Self.isDefaultMeetingTitle(freshSession.title), let candidateSummaryTitle {
+                    freshSession.title = candidateSummaryTitle
+                }
+                freshSession.transcriptID = updatedTranscript.id
+                freshSession.engineIdentifier = engineID
+                freshSession.errorMessage = nil
+                freshSession.meetingOperationID = nil
                 // Retained audio is strictly preserved on retranscription.
-                latestSession.keepsAudioRecording = true
-                latestSession.audioFileName = initialSession.audioFileName
-                try self.store.saveSession(latestSession)
+                freshSession.keepsAudioRecording = true
+                freshSession.audioFileName = initialSession.audioFileName
+                try self.store.saveSession(freshSession)
 
-                self.notifyWatchOfSessionTerminalState(session: latestSession, text: text)
+                self.notifyWatchOfSessionTerminalState(session: freshSession, text: text)
                 self.scheduleICloudSyncAfterLocalChange(reason: "meeting_retranscribed")
                 self.refreshHistory()
                 AppTelemetry.signal("meeting_retranscribed", parameters: ["engine": engineID])
@@ -517,7 +526,7 @@ extension DictationCoordinator {
         )
     }
 
-    private static func beginDetachedBackgroundTask(name: String) -> UIBackgroundTaskIdentifier {
+    static func beginDetachedBackgroundTask(name: String) -> UIBackgroundTaskIdentifier {
         final class TokenBox: @unchecked Sendable {
             var id: UIBackgroundTaskIdentifier = .invalid
         }
@@ -532,7 +541,7 @@ extension DictationCoordinator {
         return box.id
     }
 
-    private static func endDetachedBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
+    static func endDetachedBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
         guard identifier != .invalid else { return }
         UIApplication.shared.endBackgroundTask(identifier)
     }

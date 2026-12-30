@@ -589,6 +589,13 @@ struct SharedStore: Sendable {
         try database().saveWatchImportJob(job)
     }
 
+    func saveWatchImportJobAndSegments(
+        _ job: PersistedWatchImportJob,
+        segments: [PersistedWatchImportSegment]
+    ) throws {
+        try database().saveWatchImportJobAndSegments(job, segments: segments)
+    }
+
     func deleteWatchImportJob(captureID: UUID) throws {
         try database().deleteWatchImportJob(captureID: captureID)
     }
@@ -1734,39 +1741,86 @@ private struct SharedStoreDatabase {
 
     func saveWatchImportJob(_ job: PersistedWatchImportJob) throws {
         try withDatabase { db in
-            try execute(
-                """
-                INSERT INTO watch_import_jobs (
-                    capture_id, kind, source, state, expected_segment_count, session_id,
-                    manifest_payload, result_payload, failure_reason, updated_at, payload
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(capture_id) DO UPDATE SET
-                    kind = excluded.kind,
-                    source = excluded.source,
-                    state = excluded.state,
-                    expected_segment_count = excluded.expected_segment_count,
-                    session_id = excluded.session_id,
-                    manifest_payload = excluded.manifest_payload,
-                    result_payload = excluded.result_payload,
-                    failure_reason = excluded.failure_reason,
-                    updated_at = excluded.updated_at,
-                    payload = excluded.payload
-                """,
-                db: db
-            ) { statement in
-                try bind(job.captureID.uuidString, to: statement, at: 1)
-                try bind(job.kind, to: statement, at: 2)
-                try bind(job.source, to: statement, at: 3)
-                try bind(job.state, to: statement, at: 4)
-                try bind(job.expectedSegmentCount, to: statement, at: 5)
-                try bind(job.sessionID?.uuidString, to: statement, at: 6)
-                try bind(job.manifestPayload, to: statement, at: 7)
-                try bind(job.resultPayload, to: statement, at: 8)
-                try bind(job.failureReason, to: statement, at: 9)
-                try bind(job.updatedAt.timeIntervalSince1970, to: statement, at: 10)
-                try bind(job.payload, to: statement, at: 11)
+            try upsertWatchImportJob(job, db: db)
+        }
+    }
+
+    func saveWatchImportJobAndSegments(
+        _ job: PersistedWatchImportJob,
+        segments: [PersistedWatchImportSegment]
+    ) throws {
+        try withDatabase { db in
+            try transaction(db: db) {
+                try upsertWatchImportJob(job, db: db)
+                for segment in segments {
+                    try upsertWatchImportSegment(segment, db: db)
+                }
             }
+        }
+    }
+
+    private func upsertWatchImportJob(_ job: PersistedWatchImportJob, db: OpaquePointer) throws {
+        try execute(
+            """
+            INSERT INTO watch_import_jobs (
+                capture_id, kind, source, state, expected_segment_count, session_id,
+                manifest_payload, result_payload, failure_reason, updated_at, payload
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(capture_id) DO UPDATE SET
+                kind = excluded.kind,
+                source = excluded.source,
+                state = excluded.state,
+                expected_segment_count = excluded.expected_segment_count,
+                session_id = excluded.session_id,
+                manifest_payload = excluded.manifest_payload,
+                result_payload = excluded.result_payload,
+                failure_reason = excluded.failure_reason,
+                updated_at = excluded.updated_at,
+                payload = excluded.payload
+            WHERE excluded.updated_at >= watch_import_jobs.updated_at
+               OR (watch_import_jobs.state = 'failed' AND excluded.state = 'queued')
+            """,
+            db: db
+        ) { statement in
+            try bind(job.captureID.uuidString, to: statement, at: 1)
+            try bind(job.kind, to: statement, at: 2)
+            try bind(job.source, to: statement, at: 3)
+            try bind(job.state, to: statement, at: 4)
+            try bind(job.expectedSegmentCount, to: statement, at: 5)
+            try bind(job.sessionID?.uuidString, to: statement, at: 6)
+            try bind(job.manifestPayload, to: statement, at: 7)
+            try bind(job.resultPayload, to: statement, at: 8)
+            try bind(job.failureReason, to: statement, at: 9)
+            try bind(job.updatedAt.timeIntervalSince1970, to: statement, at: 10)
+            try bind(job.payload, to: statement, at: 11)
+        }
+    }
+
+    private func upsertWatchImportSegment(_ segment: PersistedWatchImportSegment, db: OpaquePointer) throws {
+        try execute(
+            """
+            INSERT INTO watch_import_segments (
+                capture_id, segment_index, file_name, byte_count, sha256_hex,
+                descriptor_payload, verified_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(capture_id, segment_index) DO UPDATE SET
+                file_name = excluded.file_name,
+                byte_count = excluded.byte_count,
+                sha256_hex = excluded.sha256_hex,
+                descriptor_payload = excluded.descriptor_payload,
+                verified_at = excluded.verified_at
+            """,
+            db: db
+        ) { statement in
+            try bind(segment.captureID.uuidString, to: statement, at: 1)
+            try bind(segment.segmentIndex, to: statement, at: 2)
+            try bind(segment.fileName, to: statement, at: 3)
+            try bind(segment.byteCount, to: statement, at: 4)
+            try bind(segment.sha256Hex, to: statement, at: 5)
+            try bind(segment.descriptorPayload, to: statement, at: 6)
+            try bind(segment.verifiedAt.timeIntervalSince1970, to: statement, at: 7)
         }
     }
 
@@ -1959,6 +2013,19 @@ private struct SharedStoreDatabase {
                 guard summariesByID[job.captureID] == nil, summariesByID[lookupID] == nil else {
                     continue
                 }
+                // Exclude captures that already have ANY recording_sessions row
+                // (including soft-deleted tombstones) so deleted Watch notes/meetings
+                // never resurface in Watch history.
+                let hasAnySessionRow = try queryRows(
+                    "SELECT 1 FROM recording_sessions WHERE id = ? OR id = ? LIMIT 1",
+                    db: db,
+                    bindValues: { statement in
+                        try bind(job.captureID.uuidString, to: statement, at: 1)
+                        try bind(lookupID.uuidString, to: statement, at: 2)
+                    },
+                    read: { _ in true }
+                ).first ?? false
+                guard !hasAnySessionRow else { continue }
                 let kind = RecordingSessionKind(rawValue: job.kind) ?? .quickDictation
                 let source = SyncOrigin.isWatchSource(job.source) ? job.source.lowercased() : "watch"
                 summariesByID[job.captureID] = PersistedWatchHistorySummary(
@@ -2818,7 +2885,7 @@ private struct SharedStoreDatabase {
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at,
                 deleted_at = NULL,
-                cloud_record_name = excluded.cloud_record_name,
+                cloud_record_name = COALESCE(NULLIF(result_history.cloud_record_name, ''), excluded.cloud_record_name),
                 sync_dirty = 1,
                 payload = excluded.payload
             """,
@@ -2867,7 +2934,7 @@ private struct SharedStoreDatabase {
                 error_message = excluded.error_message,
                 updated_at = excluded.updated_at,
                 deleted_at = NULL,
-                cloud_record_name = excluded.cloud_record_name,
+                cloud_record_name = COALESCE(NULLIF(recording_sessions.cloud_record_name, ''), excluded.cloud_record_name),
                 sync_dirty = 1,
                 payload = excluded.payload
             """,
@@ -2889,7 +2956,7 @@ private struct SharedStoreDatabase {
             try bind(session.manualNotes == nil ? 0 : now, to: statement, at: 14)
             try bind(session.errorMessage, to: statement, at: 15)
             try bind(now, to: statement, at: 16)
-            try bind(session.id.uuidString, to: statement, at: 17)
+            try bind(session.cloudRecordName ?? session.id.uuidString, to: statement, at: 17)
             try bind(try encoder.encode(session), to: statement, at: 18)
         }
     }

@@ -1709,7 +1709,7 @@ private struct MeetingSessionDetailView: View {
     private var summaryConfigurationHint: String? {
         let config = MeetingSummaryConfiguration.current()
         guard !config.isConfigured else { return nil }
-        return "Configure \(config.backend.label) in Settings to generate meeting summaries."
+        return "Configure \(config.backend.label) in Settings → Meetings to generate meeting summaries."
     }
 
     private func triggerResummarize() {

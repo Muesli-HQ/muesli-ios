@@ -1,0 +1,30 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+// Native on-device INT4 speech recognition engine from dkaraush/tinyasr
+// (Apache 2.0), packaged as a static XCFramework + Swift wrapper.
+// Rebuild with scripts/build-tinyasr-xcframework.sh.
+let package = Package(
+    name: "TinyASR",
+    platforms: [
+        .iOS("17.0"),
+        .macOS("14.0"),
+    ],
+    products: [
+        .library(name: "TinyASR", targets: ["TinyASR"]),
+    ],
+    targets: [
+        .binaryTarget(
+            name: "CTinyASR",
+            path: "TinyASR.xcframework"
+        ),
+        .target(
+            name: "TinyASR",
+            dependencies: ["CTinyASR"],
+            path: "Sources/TinyASR",
+            linkerSettings: [
+                .linkedLibrary("z"),
+            ]
+        ),
+    ]
+)

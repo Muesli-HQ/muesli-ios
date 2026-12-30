@@ -49,13 +49,25 @@ struct ModelDownloadManifest: Codable, Sendable {
     }
 
     static func validateCoverage(_ files: [ModelDownloadFile], spec: ModelDownloadSpec) throws {
+        try validateCoverage(files, spec: spec, requiredSupportingFiles: spec.requiredSupportingFiles)
+    }
+
+    static func validateInstalledCoverage(_ files: [ModelDownloadFile], spec: ModelDownloadSpec) throws {
+        try validateCoverage(files, spec: spec, requiredSupportingFiles: spec.installedSupportingFiles)
+    }
+
+    private static func validateCoverage(
+        _ files: [ModelDownloadFile],
+        spec: ModelDownloadSpec,
+        requiredSupportingFiles: Set<String>
+    ) throws {
         let paths = Set(files.map(\.localPath))
         guard !files.isEmpty, paths.count == files.count,
               files.allSatisfy({ safePath($0.localPath) && $0.size >= 0 && $0.model == spec.model
                   && ($0.sha256.map(validSHA256) == true
                       || ($0.gitSHA1?.count == 40 && $0.gitSHA1?.utf8.allSatisfy(isHexByte) == true)) }),
               spec.requiredModels.allSatisfy({ paths.contains("\($0)/coremldata.bin") }),
-              spec.requiredSupportingFiles.isSubset(of: paths)
+              requiredSupportingFiles.isSubset(of: paths)
         else { throw ModelDownloadValidationError.invalidManifest }
     }
 
@@ -128,6 +140,7 @@ struct ModelDownloadTransaction: Codable, Sendable {
     enum Phase: String, Codable { case downloading, needsFallback, installing, failed }
     var id: UUID
     let modelRawValue: String
+    var tinyASRPackID: String?
     var manifest: ModelDownloadManifest
     var completed: Set<String> = []
     var retries: [String: Int] = [:]
@@ -136,6 +149,11 @@ struct ModelDownloadTransaction: Codable, Sendable {
     var retiredStages: [UUID] = []
 
     var model: LocalTranscriptionModel? { LocalTranscriptionModel(rawValue: modelRawValue) }
+    var tinyASRPack: TinyASRPack? { tinyASRPackID.flatMap { TinyASRPackCatalog.pack(id: $0) } }
+    func downloadSpec() -> ModelDownloadSpec? {
+        guard let model else { return nil }
+        return ModelDownloadSpec(model: model, tinyASRPack: tinyASRPack)
+    }
     func accepts(_ file: ModelDownloadFile) -> Bool {
         phase == .downloading && file.attemptID == id && file.model == model
             && !completed.contains(file.localPath)

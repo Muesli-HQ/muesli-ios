@@ -3,6 +3,7 @@ import CoreML
 import FluidAudio
 import Foundation
 import os
+import TinyASR
 @preconcurrency import WhisperKit
 
 /// Runs the speech model the app shared into the App Group (Parakeet TDT
@@ -46,6 +47,11 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
 
     var canTranscribe: Bool { isReady || isPreparing }
 
+    var supportsLiveStreaming: Bool {
+        if case .ready(.tinyASR, _) = state { return true }
+        return false
+    }
+
     private var manifest: KeyboardSpeechModel.Manifest? {
         switch state {
         case .loading(_, let manifest), .ready(_, let manifest): manifest
@@ -56,7 +62,8 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
     var displayName: String? { manifest?.displayName }
 
     func hasRoomToTranscribe(seconds: Double) -> Bool {
-        Self.availableMemory() >= KeyboardSpeechModel.requiredBytesToTranscribe(seconds: seconds)
+        let version = manifest?.version ?? .v3
+        return Self.availableMemory() >= KeyboardSpeechModel.requiredBytesToTranscribe(seconds: seconds, version: version)
     }
 
     var maximumAudioSeconds: Double {
@@ -86,9 +93,10 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
         if case .loading(_, let loading) = state, loading == manifest { return }
         unload()
 
-        guard KeyboardSpeechModel.canHoldModel(memoryLimit: limit),
-              Self.availableMemory() >= KeyboardSpeechModel.requiredAvailableBytes else {
+        guard KeyboardSpeechModel.canHoldModel(memoryLimit: limit, version: manifest.version),
+              Self.availableMemory() >= KeyboardSpeechModel.requiredAvailableBytes(for: manifest.version) else {
             KeyboardDiagnosticsLog.record("parakeet.skipped", [
+                "model": manifest.modelID,
                 "limitMB": String(limit / 1_048_576),
                 "availableMB": String(Self.availableMemory() / 1_048_576)
             ])
@@ -128,7 +136,7 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
         let startedAt = ContinuousClock.now
         let task = Task { [weak self] in
             do {
-                let runner = try await Runner.load(manifest.version, from: directory)
+                let runner = try await Runner.load(manifest, from: directory)
                 guard let self, self.loadAttempt == attempt else {
                     await runner.cleanup()
                     return
@@ -171,7 +179,7 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
         // ends the keyboard mid-transcription and nothing is pasted; with
         // Apple Speech's transcript, the dictation still completes.
         let audioSeconds = Double(samples.count) / 16_000
-        let needed = KeyboardSpeechModel.requiredBytesToTranscribe(seconds: audioSeconds)
+        let needed = KeyboardSpeechModel.requiredBytesToTranscribe(seconds: audioSeconds, version: manifest.version)
         let available = Self.availableMemory()
         if available < needed, !requiresHeadroom {
             // Nothing else to fall back on: refusing would lose the recording.
@@ -208,6 +216,56 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
         // Named after the model that actually ran, which can differ from the
         // one selected when recording started.
         return InKeyboardModelTranscript(text: text, engineIdentifier: "\(manifest.engineIdentifier)-keyboard")
+    }
+
+    func startStreamingSession(onPartial: @escaping @MainActor (String) -> Void) -> Bool {
+        guard case .ready(.tinyASR(let tinyASR), let manifest) = state else { return false }
+        let pack = manifest.tinyASRPackID.flatMap { TinyASRPackCatalog.pack(id: $0) }
+            ?? TinyASRPreferences.selectedPack()
+        let languageOverride = TinyASRPreferences.languageOverride(for: pack)
+        let customWords = (try? SharedStore().customWords()) ?? []
+        let context = TinyASRModelLoader.contextBiasing(
+            from: customWords,
+            enabled: InKeyboardDictationPreferences.customDictionaryEnabled()
+        )
+        let started = tinyASR.startStreamingSession(
+            language: languageOverride,
+            context: context,
+            onPartial: onPartial
+        )
+        if started {
+            KeyboardDiagnosticsLog.record("tinyasr.streamStart", [
+                "pack": pack.id,
+                "footprintMB": String(Self.footprint() / 1_048_576)
+            ])
+        }
+        return started
+    }
+
+    func appendStreamingSamples(_ samples: [Float]) {
+        guard case .ready(.tinyASR(let tinyASR), _) = state else { return }
+        tinyASR.appendStreamingSamples(samples)
+    }
+
+    func finishStreamingSession() async throws -> InKeyboardModelTranscript {
+        guard case .ready(.tinyASR(let tinyASR), let manifest) = state else {
+            throw CancellationError()
+        }
+        let startedAt = ContinuousClock.now
+        let text = try await tinyASR.finishStreamingSession()
+        KeyboardDiagnosticsLog.record("tinyasr.streamFinished", [
+            "model": manifest.modelID,
+            "pack": manifest.tinyASRPackID ?? "",
+            "seconds": String(format: "%.2f", Self.seconds(since: startedAt)),
+            "footprintMB": String(Self.footprint() / 1_048_576),
+            "peakMB": String(Self.peakFootprint() / 1_048_576)
+        ])
+        return InKeyboardModelTranscript(text: text, engineIdentifier: "\(manifest.engineIdentifier)-keyboard")
+    }
+
+    func cancelStreamingSession() {
+        guard case .ready(.tinyASR(let tinyASR), _) = state else { return }
+        tinyASR.cancelStreamingSession()
     }
 
     /// Frees the model, for example on a memory warning. The next appearance
@@ -275,8 +333,10 @@ private enum Runner: Sendable {
     case nemotron(StreamingNemotronMultilingualAsrManager)
     case eou(StreamingEouAsrManager)
     case whisper(KeyboardWhisper)
+    case tinyASR(KeyboardTinyASR)
 
-    static func load(_ version: KeyboardSpeechModel.Version, from directory: URL) async throws -> Runner {
+    static func load(_ manifest: KeyboardSpeechModel.Manifest, from directory: URL) async throws -> Runner {
+        let version = manifest.version
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .cpuAndNeuralEngine
         switch version {
@@ -317,6 +377,12 @@ private enum Runner: Sendable {
             let whisper = KeyboardWhisper()
             try await whisper.load(from: directory)
             return .whisper(whisper)
+        case .tinyASR:
+            let packID = manifest.tinyASRPackID
+            let runtime = try await Task.detached(priority: .userInitiated) {
+                try TinyASRModelLoader.loadRuntime(from: directory, packID: packID)
+            }.value
+            return .tinyASR(KeyboardTinyASR(runtime: runtime, packID: packID))
         }
     }
 
@@ -356,6 +422,8 @@ private enum Runner: Sendable {
             return try await manager.finish()
         case .whisper(let whisper):
             return try await whisper.transcribe(samples)
+        case .tinyASR(let tinyASR):
+            return try await tinyASR.transcribe(samples)
         }
     }
 
@@ -363,6 +431,7 @@ private enum Runner: Sendable {
         switch self {
         case .tdt(let manager): await manager.cleanup()
         case .whisper(let whisper): await whisper.unload()
+        case .tinyASR(let tinyASR): tinyASR.unload()
         case .unified, .nemotron, .eou: break
         }
     }
@@ -424,5 +493,146 @@ actor KeyboardWhisper {
     func unload() async {
         await kit?.unloadModels()
         kit = nil
+    }
+}
+
+/// Runs TinyASR (INT4 CPU SIMD) inside the keyboard extension, supporting both
+/// live streaming with full-context re-decoding and buffered file transcription.
+private final class KeyboardTinyASR: @unchecked Sendable {
+    private let runtime: TinyASRRuntime
+    private let packID: String?
+    private let queue = DispatchQueue(label: "com.phequals7.muesli.keyboard.tinyasr", qos: .userInitiated)
+    private let lock = NSLock()
+    private var activeSession: TinyASRStreamingSession?
+    private var sessionGeneration: UInt64 = 0
+    private var lastEmittedPartial = ""
+    private var onPartialCallback: (@MainActor (String) -> Void)?
+
+    init(runtime: TinyASRRuntime, packID: String?) {
+        self.runtime = runtime
+        self.packID = packID
+    }
+
+    func startStreamingSession(
+        language: String?,
+        context: TinyASRContext?,
+        onPartial: @escaping @MainActor (String) -> Void
+    ) -> Bool {
+        guard let session = try? runtime.makeStreamingSession(
+            language: language,
+            beam: 0,
+            lowCPU: false,
+            context: context
+        ) else {
+            return false
+        }
+        lock.lock()
+        sessionGeneration &+= 1
+        activeSession = session
+        lastEmittedPartial = ""
+        onPartialCallback = onPartial
+        lock.unlock()
+        return true
+    }
+
+    func appendStreamingSamples(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
+        lock.lock()
+        let generation = sessionGeneration
+        let session = activeSession
+        lock.unlock()
+        guard let session else { return }
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillActive = self.sessionGeneration == generation && self.activeSession === session
+            self.lock.unlock()
+            guard stillActive else { return }
+
+            let update = session.push(samples)
+            guard !update.text.isEmpty else { return }
+
+            self.lock.lock()
+            guard self.sessionGeneration == generation, update.text != self.lastEmittedPartial else {
+                self.lock.unlock()
+                return
+            }
+            self.lastEmittedPartial = update.text
+            let callback = self.onPartialCallback
+            self.lock.unlock()
+
+            if let callback {
+                let text = update.text
+                Task { @MainActor in callback(text) }
+            }
+        }
+    }
+
+    func finishStreamingSession() async throws -> String {
+        let (generation, session) = lock.withLock { (sessionGeneration, activeSession) }
+        guard let session else { throw CancellationError() }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                self.lock.lock()
+                let stillActive = self.sessionGeneration == generation && self.activeSession === session
+                if stillActive {
+                    self.activeSession = nil
+                    self.onPartialCallback = nil
+                    self.lastEmittedPartial = ""
+                }
+                self.lock.unlock()
+
+                guard stillActive else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let result = session.finish()
+                continuation.resume(returning: result.text.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+    }
+
+    func cancelStreamingSession() {
+        lock.lock()
+        sessionGeneration &+= 1
+        activeSession = nil
+        onPartialCallback = nil
+        lastEmittedPartial = ""
+        lock.unlock()
+    }
+
+    func transcribe(_ samples: [Float]) async throws -> String {
+        let pack = packID.flatMap { TinyASRPackCatalog.pack(id: $0) } ?? TinyASRPreferences.selectedPack()
+        let languageOverride = TinyASRPreferences.languageOverride(for: pack)
+        let customWords = (try? SharedStore().customWords()) ?? []
+        let context = TinyASRModelLoader.contextBiasing(
+            from: customWords,
+            enabled: InKeyboardDictationPreferences.customDictionaryEnabled()
+        )
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async { [runtime] in
+                do {
+                    let result = try runtime.transcribeFile(
+                        samples: samples,
+                        language: languageOverride,
+                        beam: 0,
+                        context: context
+                    )
+                    continuation.resume(returning: result.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    func unload() {
+        cancelStreamingSession()
     }
 }

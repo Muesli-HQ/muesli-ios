@@ -3,6 +3,7 @@ import CoreML
 import Foundation
 @preconcurrency import FluidAudio
 import MLX
+import TinyASR
 import UIKit
 
 // FluidAudio's offline diarizer internally guards its mutable CoreML state but
@@ -29,6 +30,13 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
     private var isLoadingUnified = false
     private var canaryManager: CanaryManager?
     private var fluidSpeech: FluidSpeechMLX?
+    private var tinyASRRuntime: TinyASRRuntime?
+    private var loadedTinyASRPackID: String?
+    private var isLoadingTinyASR = false
+    private let tinyASRSessions = NemotronSessionGate()
+    private var realtimeTinyASRSessionID: UUID?
+    private var tinyASRStreamingSession: TinyASRStreamingSession?
+    private var tinyASRPartialCallback: (@Sendable (String) -> Void)?
     private var isLoadingCatalogModel = false
     private var modelGeneration = UUID()
     private var manager: AsrManager?
@@ -57,6 +65,10 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         modelGeneration = UUID()
         let sessionToRelease = realtimeNemotronSessionID
         realtimeNemotronSessionID = nil
+        let tinyASRSessionToRelease = realtimeTinyASRSessionID
+        realtimeTinyASRSessionID = nil
+        tinyASRStreamingSession = nil
+        tinyASRPartialCallback = nil
         appleRuntime = nil
         nemotronManager = nil
         isLoadingNemotron = false
@@ -64,6 +76,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         isLoadingUnified = false
         canaryManager = nil
         fluidSpeech = nil
+        tinyASRRuntime = nil
+        loadedTinyASRPackID = nil
+        isLoadingTinyASR = false
         isLoadingCatalogModel = false
         manager = nil
         streamingManager = nil
@@ -80,6 +95,7 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         isLoadingCohere = false
         if hadCohere { MLX.Memory.clearCache() }
         if let sessionToRelease { await nemotronSessions.release(sessionToRelease) }
+        if let tinyASRSessionToRelease { await tinyASRSessions.release(tinyASRSessionToRelease) }
         await runtimeToUnload?.unload()
     }
 
@@ -89,6 +105,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         if model.unifiedFamily != nil { return unifiedManager != nil }
         if model == .canary1bV2 { return canaryManager != nil }
         if model == .fluidSpeechPro { return fluidSpeech != nil }
+        if model == .tinyASR {
+            return tinyASRRuntime != nil && loadedTinyASRPackID == TinyASRPreferences.selectedPack().id
+        }
         if model == .nemotron35 { return nemotronManager != nil }
         if model.cohereVariant != nil {
             return loadedCohereModel == model && (cohereEngine != nil || cohereMetal != nil)
@@ -110,6 +129,10 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         modelGeneration = UUID()
         let sessionToRelease = realtimeNemotronSessionID
         realtimeNemotronSessionID = nil
+        let tinyASRSessionToRelease = realtimeTinyASRSessionID
+        realtimeTinyASRSessionID = nil
+        tinyASRStreamingSession = nil
+        tinyASRPartialCallback = nil
         appleRuntime = nil
         nemotronManager = nil
         isLoadingNemotron = false
@@ -117,6 +140,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         isLoadingUnified = false
         canaryManager = nil
         fluidSpeech = nil
+        tinyASRRuntime = nil
+        loadedTinyASRPackID = nil
+        isLoadingTinyASR = false
         isLoadingCatalogModel = false
         manager = nil
         streamingManager = nil
@@ -133,6 +159,7 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         isLoadingCohere = false
         if hadCohere { MLX.Memory.clearCache() }
         if let sessionToRelease { await nemotronSessions.release(sessionToRelease) }
+        if let tinyASRSessionToRelease { await tinyASRSessions.release(tinyASRSessionToRelease) }
     }
 
     func prepare(progress: (@Sendable (Double, String?) -> Void)? = nil) async throws {
@@ -166,6 +193,8 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             _ = try await loadedCanaryManager(progress: progress)
         } else if selectedModel == .fluidSpeechPro {
             _ = try await loadedFluidSpeech(onCPU: await Self.isInBackground(), progress: progress)
+        } else if selectedModel == .tinyASR {
+            _ = try await loadedTinyASRRuntime(progress: progress)
         } else if selectedModel.family == .whisper {
             _ = try await loadedWhisperRuntime(progress: progress)
         } else if selectedModel.supportsRealtimeStreaming {
@@ -199,6 +228,9 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         }
         if selectedModel == .fluidSpeechPro {
             return try await transcribeWithFluidSpeech(audioURL: audioURL, progress: progress)
+        }
+        if selectedModel == .tinyASR {
+            return try await transcribeWithTinyASR(audioURL: audioURL, progress: progress)
         }
         if selectedModel.unifiedFamily != nil {
             let manager = try await loadedUnifiedManager { fraction, message in
@@ -301,6 +333,37 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
                 throw error
             }
         }
+        if selectedModel == .tinyASR {
+            let generation = modelGeneration
+            let token = try await tinyASRSessions.acquire()
+            var beganOperation = false
+            do {
+                try await tinyASRSessions.beginOperation(token)
+                beganOperation = true
+                guard generation == modelGeneration else { throw CancellationError() }
+                let runtime = try await loadedTinyASRRuntime(progress: progress)
+                let pack = TinyASRPreferences.selectedPack()
+                let languageOverride = TinyASRPreferences.languageOverride(for: pack)
+                let context = Self.tinyASRCustomDictionaryContext()
+                let session = try runtime.makeStreamingSession(
+                    language: languageOverride,
+                    beam: 0,
+                    lowCPU: false,
+                    context: context
+                )
+                try Task.checkCancellation()
+                guard generation == modelGeneration else { throw CancellationError() }
+                tinyASRStreamingSession = session
+                tinyASRPartialCallback = partialTranscript
+                realtimeTinyASRSessionID = token
+                await tinyASRSessions.endOperation(token)
+                return token
+            } catch {
+                if beganOperation { await tinyASRSessions.endOperation(token) }
+                await tinyASRSessions.release(token)
+                throw error
+            }
+        }
         let manager = try await loadedStreamingManager(progress: progress)
         await manager.reset()
         if let partialTranscript {
@@ -330,6 +393,32 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             }
             return
         }
+        if selectedModel == .tinyASR {
+            guard let token = realtimeTinyASRSessionID else { throw CancellationError() }
+            var beganOperation = false
+            do {
+                try await tinyASRSessions.beginOperation(token)
+                beganOperation = true
+                guard let session = tinyASRStreamingSession else { throw CancellationError() }
+                let samples = try Self.extract16kMonoFloats(from: buffer)
+                guard !samples.isEmpty else {
+                    await tinyASRSessions.endOperation(token)
+                    return
+                }
+                let update = await Task.detached(priority: .userInitiated) {
+                    session.push(samples)
+                }.value
+                if !update.text.isEmpty {
+                    tinyASRPartialCallback?(update.text)
+                }
+                await tinyASRSessions.endOperation(token)
+            } catch {
+                if beganOperation { await tinyASRSessions.endOperation(token) }
+                await cancelRealtimeSession(token)
+                throw error
+            }
+            return
+        }
         let manager = try await loadedStreamingManager(progress: nil)
         _ = try await manager.process(audioBuffer: buffer)
     }
@@ -352,6 +441,25 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
                 throw error
             }
         }
+        if selectedModel == .tinyASR {
+            guard let token = realtimeTinyASRSessionID else { throw CancellationError() }
+            var beganOperation = false
+            do {
+                try await tinyASRSessions.beginOperation(token)
+                beganOperation = true
+                guard let session = tinyASRStreamingSession else { throw CancellationError() }
+                let result = await Task.detached(priority: .userInitiated) {
+                    session.finish()
+                }.value
+                await tinyASRSessions.endOperation(token)
+                await cancelRealtimeSession(token)
+                return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            } catch {
+                if beganOperation { await tinyASRSessions.endOperation(token) }
+                await cancelRealtimeSession(token)
+                throw error
+            }
+        }
         guard selectedModel.supportsRealtimeStreaming else {
             throw TranscriptionEngineError.unsupportedStreamingModel(selectedModel.shortName)
         }
@@ -363,6 +471,12 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
     func cancelRealtimeSession(_ token: UUID) async {
         if realtimeNemotronSessionID == token { realtimeNemotronSessionID = nil }
         await nemotronSessions.release(token)
+        if realtimeTinyASRSessionID == token {
+            realtimeTinyASRSessionID = nil
+            tinyASRStreamingSession = nil
+            tinyASRPartialCallback = nil
+        }
+        await tinyASRSessions.release(token)
     }
 
     func diarize(audioURL: URL) async throws -> [SpeakerDiarizationSegment] {
@@ -970,6 +1084,115 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
         }
     }
 
+    private func loadedTinyASRRuntime(
+        progress: (@Sendable (Double, String?) -> Void)?
+    ) async throws -> TinyASRRuntime {
+        let generation = modelGeneration
+        let pack = TinyASRPreferences.selectedPack()
+        while isLoadingTinyASR {
+            try await Task.sleep(for: .milliseconds(100))
+            guard generation == modelGeneration else { throw CancellationError() }
+        }
+        try Task.checkCancellation()
+        guard selectedModel == .tinyASR, generation == modelGeneration else { throw CancellationError() }
+        if let tinyASRRuntime, loadedTinyASRPackID == pack.id {
+            return tinyASRRuntime
+        }
+        isLoadingTinyASR = true
+        defer { if generation == modelGeneration { isLoadingTinyASR = false } }
+        let directory = try localModelDirectory(for: .tinyASR)
+        progress?(0.9, "Loading TinyASR (\(pack.id))...")
+        let runtime = try await Task.detached(priority: .userInitiated) {
+            try TinyASRModelLoader.loadRuntime(from: directory, packID: pack.id)
+        }.value
+        try Task.checkCancellation()
+        guard generation == modelGeneration else { throw CancellationError() }
+        tinyASRRuntime = runtime
+        loadedTinyASRPackID = pack.id
+        progress?(1.0, "TinyASR ready")
+        return runtime
+    }
+
+    private func transcribeWithTinyASR(
+        audioURL: URL,
+        progress: (@Sendable (TranscriptionProgressUpdate) -> Void)?
+    ) async throws -> DetailedTranscriptionResult {
+        let generation = modelGeneration
+        let token = try await tinyASRSessions.acquire()
+        do {
+            guard generation == modelGeneration else { throw CancellationError() }
+            let result = try await transcribeExclusiveTinyASR(audioURL: audioURL, progress: progress)
+            await tinyASRSessions.release(token)
+            return result
+        } catch {
+            await tinyASRSessions.release(token)
+            throw error
+        }
+    }
+
+    private func transcribeExclusiveTinyASR(
+        audioURL: URL,
+        progress: (@Sendable (TranscriptionProgressUpdate) -> Void)?
+    ) async throws -> DetailedTranscriptionResult {
+        let runtime = try await loadedTinyASRRuntime { fraction, message in
+            progress?(.init(fractionCompleted: fraction, message: message))
+        }
+        try Task.checkCancellation()
+        let samples = try AudioConverter().resampleAudioFile(audioURL)
+        let pack = TinyASRPreferences.selectedPack()
+        let languageOverride = TinyASRPreferences.languageOverride(for: pack)
+        let context = Self.tinyASRCustomDictionaryContext()
+        progress?(.init(fractionCompleted: 0, message: "Transcribing"))
+        let cancelFlag = TinyASRCancelFlag()
+        let result: TinyASRTranscription = try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                try runtime.transcribeFile(
+                    samples: samples,
+                    language: languageOverride,
+                    beam: 0,
+                    context: context,
+                    isCancelled: { cancelFlag.isCancelled },
+                    progress: { fraction in
+                        progress?(.init(fractionCompleted: Double(fraction), message: "Transcribing"))
+                    }
+                )
+            }.value
+        } onCancel: {
+            cancelFlag.cancel()
+        }
+        try Task.checkCancellation()
+        progress?(.init(fractionCompleted: 1, message: "Transcription complete"))
+        return DetailedTranscriptionResult(
+            text: result.text.trimmingCharacters(in: .whitespacesAndNewlines),
+            duration: Double(samples.count) / Double(TinyASRRuntime.sampleRate),
+            tokens: result.words.map {
+                TimedTranscriptToken(
+                    token: $0.text,
+                    startTime: $0.start,
+                    endTime: $0.end,
+                    confidence: 1.0
+                )
+            }
+        )
+    }
+
+    private nonisolated static func tinyASRCustomDictionaryContext() -> TinyASRContext? {
+        guard MuesliPreferences.customDictionaryEnabled,
+              let words = try? SharedStore().customWords() else { return nil }
+        return TinyASRModelLoader.contextBiasing(from: words, enabled: true)
+    }
+
+    private nonisolated static func extract16kMonoFloats(from buffer: AVAudioPCMBuffer) throws -> [Float] {
+        guard buffer.frameLength > 0 else { return [] }
+        if buffer.format.sampleRate == Double(TinyASRRuntime.sampleRate),
+           buffer.format.channelCount == 1,
+           buffer.format.commonFormat == .pcmFormatFloat32,
+           let channel = buffer.floatChannelData?[0] {
+            return Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+        }
+        return try AudioConverter().resampleBuffer(buffer)
+    }
+
     private func localModelDirectory(for model: LocalTranscriptionModel) throws -> URL {
         guard ModelBackgroundDownloadService.isModelDownloaded(model),
               let directory = ModelBackgroundDownloadService.storageDirectory(for: model)
@@ -1099,6 +1322,23 @@ actor FluidAudioTranscriptionEngine: TranscriptionEngine {
             return true
         }
         return Double(audioFile.length) / audioFile.fileFormat.sampleRate > 15
+    }
+}
+
+private final class TinyASRCancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
     }
 }
 

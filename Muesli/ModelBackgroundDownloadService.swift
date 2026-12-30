@@ -1,5 +1,6 @@
 import Foundation
 @preconcurrency import FluidAudio
+import TinyASR
 
 @MainActor
 protocol ModelBackgroundDownloadServiceDelegate: AnyObject {
@@ -17,6 +18,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
     private var rateTracker = ModelDownloadRateTracker()
     private var discoveryID: UUID?
     private var discoveryModel: LocalTranscriptionModel?
+    private var discoveryTinyASRPackID: String?
     private var running: [String: Int] = [:]
     private var taskBytes: [String: Int64] = [:]
     private var recoveryTask: Task<Void, Never>?
@@ -40,7 +42,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
         super.init()
         if let data = try? Data(contentsOf: journalURL),
            let saved = try? JSONDecoder().decode(ModelDownloadTransaction.self, from: data),
-           let model = saved.model, let spec = ModelDownloadSpec(model: model),
+           let spec = saved.downloadSpec(),
            (try? ModelDownloadManifest.validateCoverage(saved.manifest.files, spec: spec)) != nil {
             transaction = saved
         }
@@ -73,7 +75,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
                 running[file.localPath] = task.taskIdentifier
                 if task.state == .suspended { task.resume() }
             }
-            guard let tx = transaction, let model = tx.model, let spec = ModelDownloadSpec(model: model) else { return }
+            guard let tx = transaction, let spec = tx.downloadSpec() else { return }
             do {
                 try ModelDownloadTransaction.recoverInstallation(at: spec.repoRoot)
                 if tx.phase == .installing {
@@ -127,16 +129,19 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
     func startDownload(for model: LocalTranscriptionModel, forceRefresh: Bool = false) async throws -> Bool {
         await recoveryTask?.value
         let token = UUID()
+        let requestedSpec = ModelDownloadSpec(model: model)
+        let requestedPackID = requestedSpec?.tinyASRPack?.id
         let needsDiscovery: Bool = try stateQueue.sync {
-            if discoveryID != nil, discoveryModel == model { return false }
-            if discoveryID != nil { discoveryID = nil }
-            if let tx = transaction, tx.model == model {
+            if discoveryID != nil, discoveryModel == model, discoveryTinyASRPackID == requestedPackID { return false }
+            if discoveryID != nil { discoveryID = nil; discoveryTinyASRPackID = nil }
+            if let tx = transaction, tx.model == model,
+               let requestedSpec, tx.downloadSpec()?.repoRoot == requestedSpec.repoRoot {
                 if tx.phase == .needsFallback { beginFallback(); return false }
                 if tx.phase == .failed {
                     // Retried tasks need a new generation so cancellation/error
                     // callbacks from the old attempt cannot cancel the retry.
                     let freshID = UUID()
-                    if let spec = ModelDownloadSpec(model: model) {
+                    if let spec = tx.downloadSpec() {
                         let verified = tx.verifiedCompletedFiles(at: spec.repoRoot)
                         try checkStorage(tx.manifest, spec: spec, verifiedFiles: verified)
                         let oldStage = tx.stagingDirectory(for: spec.repoRoot)
@@ -158,6 +163,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
             }
             discoveryID = token
             discoveryModel = model
+            discoveryTinyASRPackID = requestedPackID
             transaction?.phase = .failed
             try persist()
             return true
@@ -172,8 +178,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
                 // Callbacks cannot accept the failed old generation. Delete its
                 // staged files before forgetting the journal, even when the new
                 // selection is already installed or discovery later fails.
-                if let old = transaction, let oldModel = old.model,
-                   let oldSpec = ModelDownloadSpec(model: oldModel) {
+                if let old = transaction, let oldSpec = old.downloadSpec() {
                     try old.removeStagingDirectories(at: oldSpec.repoRoot)
                 }
                 transaction = nil
@@ -181,11 +186,11 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
                 taskBytes = [:]
                 try persist()
             }
-            guard let spec = ModelDownloadSpec(model: model) else {
+            guard let spec = requestedSpec ?? ModelDownloadSpec(model: model) else {
                 stateQueue.sync { discoveryID = nil }
                 return false
             }
-            if !forceRefresh, Self.isModelDownloaded(model) {
+            if !forceRefresh, Self.isModelDownloaded(spec: spec) {
                 try stateQueue.sync {
                     guard discoveryID == token else { throw CancellationError() }
                     transaction = nil
@@ -200,7 +205,12 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
             try Task.checkCancellation()
             try stateQueue.sync {
                 guard discoveryID == token else { throw CancellationError() }
-                transaction = ModelDownloadTransaction(id: UUID(), modelRawValue: model.rawValue, manifest: manifest)
+                transaction = ModelDownloadTransaction(
+                    id: UUID(),
+                    modelRawValue: model.rawValue,
+                    tinyASRPackID: spec.tinyASRPack?.id,
+                    manifest: manifest
+                )
                 newAttemptID = transaction?.id
                 running = [:]
                 taskBytes = [:]
@@ -225,8 +235,15 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
                               verifiedFiles: Set<String> = []) throws {
         let budget = try ModelDownloadStorageBudget(manifest: manifest, verifiedFiles: verifiedFiles)
         let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let extraModelBytes: Int64 = if spec.model == .tinyASR {
+            budget.totalBytes * 2
+        } else if spec.model.whisperVariant != nil {
+            budget.totalBytes
+        } else {
+            0
+        }
         try ModelSetupStorage.check(at: root, downloadBytes: budget.missingBytes,
-            modelBytes: spec.model.whisperVariant == nil ? 0 : budget.totalBytes)
+            modelBytes: extraModelBytes)
     }
 
     /// Queue the complete manifest before suspension. Feeding a background
@@ -234,7 +251,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
     /// scheduling belongs to URLSession (configured for two per host).
     private func schedule() throws {
         guard !isRestoring, let tx = transaction, tx.phase == .downloading,
-              let model = tx.model, let spec = ModelDownloadSpec(model: model) else { return }
+              let model = tx.model, let spec = tx.downloadSpec() else { return }
         if tx.completed.count == tx.manifest.files.count {
             try installCompletedModel(tx, spec: spec)
             return
@@ -284,9 +301,15 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
     }
 
     private func finishInstalledModel(_ tx: ModelDownloadTransaction, spec: ModelDownloadSpec) throws {
-        for file in tx.manifest.files { try ModelDownloadManifest.validate(file, at: spec.destinationURL(for: file.localPath)) }
-        try JSONEncoder().encode(tx.manifest).write(to: spec.repoRoot.appendingPathComponent(".muesli-verified-manifest.json"), options: .atomic)
-        try Self.finalizeDownloadedModel(spec.model)
+        let installedManifest: ModelDownloadManifest
+        if spec.model == .tinyASR {
+            installedManifest = try Self.unpackTinyASRArtifacts(manifest: tx.manifest, spec: spec)
+        } else {
+            for file in tx.manifest.files { try ModelDownloadManifest.validate(file, at: spec.destinationURL(for: file.localPath)) }
+            installedManifest = tx.manifest
+        }
+        try JSONEncoder().encode(installedManifest).write(to: spec.repoRoot.appendingPathComponent(".muesli-verified-manifest.json"), options: .atomic)
+        try Self.finalizeDownloadedModel(spec: spec)
         transaction = nil
         running = [:]
         taskBytes = [:]
@@ -316,7 +339,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
             guard let metadata = task.taskDescription.flatMap(ModelDownloadFile.init(taskDescription:)),
                   let tx = transaction, tx.accepts(metadata),
                   let file = tx.manifest.files.first(where: { $0.localPath == metadata.localPath }),
-                  let spec = ModelDownloadSpec(model: metadata.model) else { return }
+                  let spec = tx.downloadSpec() else { return }
             guard let response = task.response as? HTTPURLResponse else { throw ModelDownloadValidationError.badResponse }
             if response.statusCode >= 500 || response.statusCode == 429 { throw URLError(.badServerResponse) }
             guard (200..<300).contains(response.statusCode),
@@ -362,7 +385,7 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
 
     private func beginFallback() {
         guard !isRestoring, let tx = transaction, tx.phase == .needsFallback, discoveryID == nil,
-              let model = tx.model, let spec = ModelDownloadSpec(model: model) else { return }
+              let model = tx.model, let spec = tx.downloadSpec() else { return }
         let token = UUID()
         discoveryID = token
         discoveryModel = model
@@ -437,30 +460,70 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
         return ModelDownloadSpec(model: model)?.repoRoot
     }
 
-    static func isModelDownloaded(_ model: LocalTranscriptionModel) -> Bool {
-        if let directory = storageDirectory(for: model) {
-            let receipt = directory.appendingPathComponent(".muesli-verified-manifest.json")
-            if FileManager.default.fileExists(atPath: receipt.path) {
-                guard let data = try? Data(contentsOf: receipt),
-                      let manifest = try? JSONDecoder().decode(ModelDownloadManifest.self, from: data),
-                      let spec = ModelDownloadSpec(model: model),
-                      (try? ModelDownloadManifest.validateCoverage(manifest.files, spec: spec)) != nil,
-                      manifest.files.allSatisfy({ file in
-                          let values = try? directory.appendingPathComponent(file.localPath).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                          return values?.isRegularFile == true && Int64(values?.fileSize ?? -1) == file.size
-                      }) else { return false }
+    static func storageDirectory(forTinyASRPack pack: TinyASRPack) -> URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("TinyASR", isDirectory: true)
+            .appendingPathComponent(pack.id, isDirectory: true)
+    }
+
+    static func isTinyASRPackDownloaded(_ pack: TinyASRPack) -> Bool {
+        guard let spec = ModelDownloadSpec(model: .tinyASR, tinyASRPack: pack) else { return false }
+        return isModelDownloaded(spec: spec)
+    }
+
+    static func downloadedTinyASRPacks() -> Set<TinyASRPack> {
+        Set(TinyASRPackCatalog.allPacks.filter { isTinyASRPackDownloaded($0) })
+    }
+
+    static func removeTinyASRPack(_ pack: TinyASRPack) throws {
+        let directory = storageDirectory(forTinyASRPack: pack)
+        try shared.stateQueue.sync {
+            let isDownloadingThisPack = (shared.discoveryID != nil && shared.discoveryModel == .tinyASR && TinyASRPreferences.selectedPack().id == pack.id)
+                || (shared.transaction?.model == .tinyASR && shared.transaction?.tinyASRPackID == pack.id && shared.transaction?.phase != .failed)
+            guard !isDownloadingThisPack else {
+                throw ModelDownloadValidationError.modelInUse
+            }
+            try removeDownloadedModel(at: directory)
+            if shared.transaction?.model == .tinyASR && shared.transaction?.tinyASRPackID == pack.id {
+                shared.transaction = nil
+                try shared.persist()
             }
         }
+    }
+
+    static func isModelDownloaded(_ model: LocalTranscriptionModel) -> Bool {
         if let whisperVariant = model.whisperVariant {
+            if let directory = storageDirectory(for: model),
+               let spec = ModelDownloadSpec(model: model),
+               !validateReceiptIfPresent(at: directory, spec: spec) {
+                return false
+            }
             return WhisperKitTranscriptionRuntime.isModelDownloaded(whisperVariant)
         }
-
         guard let spec = ModelDownloadSpec(model: model) else { return false }
+        return isModelDownloaded(spec: spec)
+    }
+
+    static func isModelDownloaded(spec: ModelDownloadSpec) -> Bool {
+        guard validateReceiptIfPresent(at: spec.repoRoot, spec: spec) else { return false }
         return containsCompleteFluidAudioArtifacts(
             at: spec.repoRoot,
             modelNames: spec.requiredModels,
-            supportingFiles: spec.requiredSupportingFiles
+            supportingFiles: spec.installedSupportingFiles
         )
+    }
+
+    private static func validateReceiptIfPresent(at directory: URL, spec: ModelDownloadSpec) -> Bool {
+        let receipt = directory.appendingPathComponent(".muesli-verified-manifest.json")
+        guard FileManager.default.fileExists(atPath: receipt.path) else { return true }
+        guard let data = try? Data(contentsOf: receipt),
+              let manifest = try? JSONDecoder().decode(ModelDownloadManifest.self, from: data),
+              (try? ModelDownloadManifest.validateInstalledCoverage(manifest.files, spec: spec)) != nil,
+              manifest.files.allSatisfy({ file in
+                  let values = try? directory.appendingPathComponent(file.localPath).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                  return values?.isRegularFile == true && Int64(values?.fileSize ?? -1) == file.size
+              }) else { return false }
+        return true
     }
 
     static func supportsBackgroundDownload(_ model: LocalTranscriptionModel) -> Bool {
@@ -498,6 +561,10 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
     }
 
     static func removeDownloadedModel(_ model: LocalTranscriptionModel) throws {
+        if model == .tinyASR {
+            try removeTinyASRPack(TinyASRPreferences.selectedPack())
+            return
+        }
         guard let directory = storageDirectory(for: model) else { return }
         try shared.stateQueue.sync {
             guard shared.discoveryID == nil || shared.discoveryModel != model,
@@ -542,20 +609,77 @@ final class ModelBackgroundDownloadService: NSObject, @unchecked Sendable {
     }
 
     private static func ensureBackupExcludedParentIfNeeded(for spec: ModelDownloadSpec) throws {
-        guard spec.model.cohereVariant != nil else { return }
+        guard spec.model.cohereVariant != nil || spec.model == .tinyASR else { return }
         try excludeDirectoryFromBackup(spec.repoRoot.deletingLastPathComponent())
     }
 
-    private static func finalizeDownloadedModel(_ model: LocalTranscriptionModel) throws {
-        if let spec = ModelDownloadSpec(model: model) {
-            try ensureBackupExcludedParentIfNeeded(for: spec)
+    /// Verifies the downloaded `.gz` files against the HF manifest, stream-decompresses
+    /// each into its final uncompressed path (`*.tzf`, `silero_vad.onnx`, `tinylid.bin`,
+    /// `tinypar.tpar`), removes the `.gz` archives, and returns a post-install manifest
+    /// recording the uncompressed sizes and SHA-256 digests.
+    static func unpackTinyASRArtifacts(
+        manifest: ModelDownloadManifest,
+        spec: ModelDownloadSpec
+    ) throws -> ModelDownloadManifest {
+        var unpackedFiles: [ModelDownloadFile] = []
+        unpackedFiles.reserveCapacity(manifest.files.count)
+
+        for file in manifest.files {
+            let sourceURL = spec.destinationURL(for: file.localPath)
+            if file.localPath.hasSuffix(".gz") {
+                let targetLocalPath = String(file.localPath.dropLast(3))
+                let targetURL = spec.destinationURL(for: targetLocalPath)
+                if FileManager.default.fileExists(atPath: sourceURL.path) {
+                    try ModelDownloadManifest.validate(file, at: sourceURL)
+                    let result = try TinyASRGzip.decompressFile(at: sourceURL, to: targetURL)
+                    try FileManager.default.setAttributes(
+                        [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                        ofItemAtPath: targetURL.path
+                    )
+                    try FileManager.default.removeItem(at: sourceURL)
+                    unpackedFiles.append(ModelDownloadFile(
+                        remotePath: file.remotePath,
+                        localPath: targetLocalPath,
+                        remoteURL: file.remoteURL,
+                        size: result.bytesWritten,
+                        model: file.model,
+                        sha256: result.sha256
+                    ))
+                } else if FileManager.default.fileExists(atPath: targetURL.path) {
+                    // Crash recovery when unpacking had already finished before the manifest write.
+                    let values = try targetURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                    guard values.isRegularFile == true, let size = values.fileSize, size > 0 else {
+                        throw ModelDownloadValidationError.sizeMismatch
+                    }
+                    let sha = try CleanupModelFiles.sha256(of: targetURL)
+                    unpackedFiles.append(ModelDownloadFile(
+                        remotePath: file.remotePath,
+                        localPath: targetLocalPath,
+                        remoteURL: file.remoteURL,
+                        size: Int64(size),
+                        model: file.model,
+                        sha256: sha
+                    ))
+                } else {
+                    throw ModelDownloadValidationError.sizeMismatch
+                }
+            } else {
+                try ModelDownloadManifest.validate(file, at: sourceURL)
+                unpackedFiles.append(file)
+            }
         }
-        if let whisperVariant = model.whisperVariant {
+        try ModelDownloadManifest.validateInstalledCoverage(unpackedFiles, spec: spec)
+        return ModelDownloadManifest(source: manifest.source, version: manifest.version, files: unpackedFiles)
+    }
+
+    private static func finalizeDownloadedModel(spec: ModelDownloadSpec) throws {
+        try ensureBackupExcludedParentIfNeeded(for: spec)
+        if let whisperVariant = spec.model.whisperVariant {
             try WhisperKitTranscriptionRuntime.markDownloadComplete(
                 at: WhisperKitTranscriptionRuntime.modelDirectory(for: whisperVariant)
             )
         }
-        guard isModelDownloaded(model) else {
+        guard isModelDownloaded(spec: spec) else {
             throw ModelBackgroundDownloadError.incompleteDownload
         }
     }
@@ -642,14 +766,17 @@ struct ModelDownloadFile: Codable, Sendable {
 
 struct ModelDownloadSpec: Sendable {
     let model: LocalTranscriptionModel
+    let tinyASRPack: TinyASRPack?
     let remotePath: String
     let subPath: String?
     let requiredModels: Set<String>
     let requiredSupportingFiles: Set<String>
+    let installedSupportingFiles: Set<String>
     let repoRoot: URL
 
-    init?(model: LocalTranscriptionModel) {
+    init?(model: LocalTranscriptionModel, tinyASRPack: TinyASRPack? = nil) {
         self.model = model
+        self.tinyASRPack = model == .tinyASR ? (tinyASRPack ?? TinyASRPreferences.selectedPack()) : nil
         let fluidAudioModelsRoot = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
@@ -659,6 +786,14 @@ struct ModelDownloadSpec: Sendable {
 
         switch model {
         case .appleSpeech: return nil
+        case .tinyASR:
+            let pack = self.tinyASRPack ?? TinyASRPreferences.selectedPack()
+            remotePath = TinyASRPackCatalog.repository
+            subPath = TinyASRPackCatalog.remoteSubPath
+            requiredModels = []
+            requiredSupportingFiles = pack.compressedFiles
+            installedSupportingFiles = pack.installedFiles
+            repoRoot = ModelBackgroundDownloadService.storageDirectory(forTinyASRPack: pack)
         case .parakeetUnified:
             remotePath = "FluidInference/parakeet-unified-en-0.6b-coreml"
             subPath = nil
@@ -668,6 +803,7 @@ struct ModelDownloadSpec: Sendable {
                 "parakeet_unified_joint_decision_single_step.mlmodelc",
             ]
             requiredSupportingFiles = ["vocab.json", "metadata.json"]
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot.appendingPathComponent("parakeet-unified-en-0.6b-coreml", isDirectory: true)
         case .parakeetTdtCtc110m:
             remotePath = "FluidInference/parakeet-tdt-ctc-110m-coreml"
@@ -678,6 +814,7 @@ struct ModelDownloadSpec: Sendable {
                 "JointDecision.mlmodelc"
             ]
             requiredSupportingFiles = ["parakeet_vocab.json"]
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot.appendingPathComponent(
                 "parakeet-tdt-ctc-110m",
                 isDirectory: true
@@ -687,12 +824,14 @@ struct ModelDownloadSpec: Sendable {
             subPath = nil
             requiredModels = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
             requiredSupportingFiles = ["parakeet_vocab.json"]
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot.appendingPathComponent(model.rawValue, isDirectory: true)
         case .barkClean:
             remotePath = "FluidInference/bark-3.0-coreml"
             subPath = "bark-3.0-clean"
             requiredModels = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
             requiredSupportingFiles = ["parakeet_vocab.json", "NOTICE"]
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot.appendingPathComponent("bark-3.0-clean", isDirectory: true)
         case .nemotronUnified:
             remotePath = "FluidInference/nemotron-labs-unified-asr-0.6b-coreml"
@@ -703,12 +842,14 @@ struct ModelDownloadSpec: Sendable {
                 "nemotron_unified_joint_decision_single_step.mlmodelc",
             ]
             requiredSupportingFiles = ["vocab.json", "metadata.json"]
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot.appendingPathComponent("nemotron-labs-unified-asr-0.6b-coreml", isDirectory: true)
         case .canary1bV2:
             remotePath = "FluidInference/canary-1b-v2-coreml"
             subPath = nil
             requiredModels = ["Preprocessor.mlmodelc", "EncoderInt4.mlmodelc", "DecoderInt4.mlmodelc", "Projection.mlmodelc"]
             requiredSupportingFiles = ["vocab.json"]
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot.appendingPathComponent("canary-1b-v2-coreml", isDirectory: true)
         case .fluidSpeechPro:
             // MLX weights, not Core ML: no .mlmodelc bundles.
@@ -716,12 +857,14 @@ struct ModelDownloadSpec: Sendable {
             subPath = nil
             requiredModels = []
             requiredSupportingFiles = FluidSpeechMLX.files
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot.appendingPathComponent("fluid-speech-pro-mlx", isDirectory: true)
         case .nemotron35:
             remotePath = "FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML"
             subPath = "multilingual/2240ms"
             requiredModels = ["encoder.mlmodelc", "decoder.mlmodelc", "joint.mlmodelc", "preprocessor.mlmodelc"]
             requiredSupportingFiles = ["metadata.json", "tokenizer.json"]
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot.appendingPathComponent("nemotron35-multilingual-2240ms", isDirectory: true)
         case .parakeetV3:
             remotePath = "FluidInference/parakeet-tdt-0.6b-v3-coreml"
@@ -733,6 +876,7 @@ struct ModelDownloadSpec: Sendable {
                 "JointDecisionv3.mlmodelc"
             ]
             requiredSupportingFiles = ["parakeet_vocab.json"]
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot.appendingPathComponent(
                 "parakeet-tdt-0.6b-v3-coreml",
                 isDirectory: true
@@ -742,6 +886,7 @@ struct ModelDownloadSpec: Sendable {
             subPath = "320ms"
             requiredModels = ModelNames.ParakeetEOU.requiredModels.filter { $0.hasSuffix(".mlmodelc") }
             requiredSupportingFiles = [ModelNames.ParakeetEOU.vocab]
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot
                 .appendingPathComponent("parakeet-eou-streaming", isDirectory: true)
                 .appendingPathComponent("320ms", isDirectory: true)
@@ -758,6 +903,7 @@ struct ModelDownloadSpec: Sendable {
                 "TextDecoder.mlmodelc",
             ]
             requiredSupportingFiles = ["config.json", "generation_config.json"]
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = WhisperKitTranscriptionRuntime.modelDirectory(for: whisperVariant)
         case .cohereTranscribe2, .cohereTranscribe2Nano:
             guard let variant = model.cohereVariant else { return nil }
@@ -765,6 +911,7 @@ struct ModelDownloadSpec: Sendable {
             subPath = nil
             requiredModels = []
             requiredSupportingFiles = CohereTranscribeVariant.requiredSupportingFiles
+            installedSupportingFiles = requiredSupportingFiles
             repoRoot = fluidAudioModelsRoot
                 .appendingPathComponent("Cohere", isDirectory: true)
                 .appendingPathComponent(variant.cacheFolderName, isDirectory: true)
@@ -775,6 +922,7 @@ struct ModelDownloadSpec: Sendable {
     // The four catalog models use the revisions the Mac validated.
     var revision: String {
         switch model {
+        case .tinyASR: TinyASRPackCatalog.revision
         case .phonon25: "a042ef89966d289df295709b58ffdabb50bd2510"
         case .barkClean: "73b0c0da665d29ea0332e9f0d32da8e26a4cdb38"
         case .nemotronUnified: "bd13ddde81d3134719c520845346b3252daf3175"

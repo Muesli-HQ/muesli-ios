@@ -173,7 +173,7 @@ final class SettingsModelCatalogTests: XCTestCase {
             [
                 "fluidaudio", "whisperkit", "mlx-swift", "swift-transformers", "qwen35",
                 "parakeet-redux", "phonon-25", "nemotron-unified", "fluid-speech-pro", "bark-3-clean", "canary-1b-v2",
-                "cohere-transcribe-2",
+                "cohere-transcribe-2", "tinyasr", "silero-vad",
                 "telemetrydeck", "sqlite",
             ]
         )

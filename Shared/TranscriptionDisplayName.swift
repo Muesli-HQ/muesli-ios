@@ -17,6 +17,8 @@ enum TranscriptionDisplayName {
             "Whisper Medium"
         case "whisper-large-turbo":
             "Whisper Turbo"
+        case "tinyasr", "tinyasr-keyboard":
+            "TinyASR"
         case "placeholder":
             "Placeholder"
         default:

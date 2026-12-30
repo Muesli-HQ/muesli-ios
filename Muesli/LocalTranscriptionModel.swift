@@ -22,6 +22,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
     case fluidSpeechPro = "fluid-speech-pro"
     case cohereTranscribe2 = "cohere-transcribe-2"
     case cohereTranscribe2Nano = "cohere-transcribe-2-nano"
+    case tinyASR = "tinyasr"
 
     var id: String { rawValue }
 
@@ -55,6 +56,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "Cohere Transcribe 2"
         case .cohereTranscribe2Nano:
             "Cohere Transcribe 2 Nano"
+        case .tinyASR:
+            "TinyASR"
         }
     }
 
@@ -88,6 +91,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "Cohere 2"
         case .cohereTranscribe2Nano:
             "Cohere 2 Nano"
+        case .tinyASR:
+            "TinyASR"
         }
     }
 
@@ -132,6 +137,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "High-accuracy 2B multilingual model across 14 languages with automatic language detection and disfluency cleanup."
         case .cohereTranscribe2Nano:
             "Fast, lightweight 450M multilingual model across 14 languages with automatic language detection and disfluency cleanup."
+        case .tinyASR:
+            "Ultra-lightweight INT4 streaming speech recognition (~36–44 MB per regional pack, 75 languages) with instant load and low RAM for in-keyboard dictation."
         }
     }
 
@@ -162,6 +169,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             codes = ["ar", "zh", "nl", "en", "fr", "de", "el", "it", "ja", "ko", "pl", "pt", "es", "vi"]
         case .whisperLargeTurbo:
             codes = Array(Set(Constants.languages.values))
+        case .tinyASR:
+            return TinyASRPreferences.selectedPack().languageNames
         }
         let names = codes.map { Locale.current.localizedString(forIdentifier: $0) ?? $0 }
         return codes.count == 1 ? names : names.sorted()
@@ -174,7 +183,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         switch self {
         case .parakeetRedux, .phonon25, .fluidSpeechPro, .canary1bV2, .barkClean: "CC BY 4.0"
         case .nemotronUnified: "OpenMDW 1.1"
-        case .cohereTranscribe2, .cohereTranscribe2Nano: "Apache 2.0"
+        case .cohereTranscribe2, .cohereTranscribe2Nano, .tinyASR: "Apache 2.0"
         default: nil
         }
     }
@@ -198,6 +207,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "English only"
         case .whisperLargeTurbo, .cohereTranscribe2, .cohereTranscribe2Nano:
             "Multilingual"
+        case .tinyASR:
+            "Multilingual realtime"
         }
     }
 
@@ -231,6 +242,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "~2.2 GB"
         case .cohereTranscribe2Nano:
             "~480 MB"
+        case .tinyASR:
+            TinyASRPreferences.selectedPack().estimatedSizeLabel
         }
     }
 
@@ -261,6 +274,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             "cohere-transcribe-2"
         case .cohereTranscribe2Nano:
             "cohere-transcribe-2-nano"
+        case .tinyASR:
+            "tinyasr"
         }
     }
 
@@ -281,7 +296,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         case .parakeetV3:
             .v3
         case .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish, .whisperLargeTurbo,
-             .cohereTranscribe2, .cohereTranscribe2Nano:
+             .cohereTranscribe2, .cohereTranscribe2Nano, .tinyASR:
             nil
         }
     }
@@ -290,7 +305,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         switch self {
         case .parakeetRedux, .phonon25, .nemotron35: nil
         case .barkClean, .nemotronUnified, .canary1bV2, .fluidSpeechPro: nil
-        case .cohereTranscribe2, .cohereTranscribe2Nano: nil
+        case .cohereTranscribe2, .cohereTranscribe2Nano, .tinyASR: nil
         case .appleSpeech: nil
         case .parakeetRealtimeEou120m:
             .parakeetEou320ms
@@ -310,7 +325,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
     }
 
     var supportsRealtimeStreaming: Bool {
-        self == .nemotron35 || streamingVariant != nil
+        self == .nemotron35 || self == .tinyASR || streamingVariant != nil
     }
 
     var family: LocalTranscriptionModelFamily {
@@ -328,6 +343,8 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
             .whisper
         case .cohereTranscribe2, .cohereTranscribe2Nano:
             .cohere
+        case .tinyASR:
+            .tinyASR
         }
     }
 
@@ -343,7 +360,7 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         switch self {
         case .parakeetRedux, .phonon25, .nemotron35: nil
         case .barkClean, .nemotronUnified, .canary1bV2, .fluidSpeechPro: nil
-        case .cohereTranscribe2, .cohereTranscribe2Nano: nil
+        case .cohereTranscribe2, .cohereTranscribe2Nano, .tinyASR: nil
         case .appleSpeech: nil
         case .whisperTinyEnglish:
             "tiny.en"
@@ -397,6 +414,7 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
     case cohere
     case parakeet
     case phonon
+    case tinyASR
     case nemotron
     case fluidVoice
     case bark
@@ -416,6 +434,8 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
         case .fluidVoice: "Fluid Speech"
         case .parakeet:
             "Parakeet"
+        case .tinyASR:
+            "TinyASR"
         case .apple: "Apple"
         case .whisper:
             "Whisper"
@@ -427,7 +447,7 @@ enum LocalTranscriptionModelFamily: String, CaseIterable, Identifiable {
         case .parakeet:
             LocalTranscriptionModel.parakeetModels.filter(\.isAvailable)
         case .phonon: LocalTranscriptionModel.availableModels.filter { $0.family == .phonon }
-        case .nemotron, .canary, .bark, .fluidVoice, .cohere:
+        case .nemotron, .canary, .bark, .fluidVoice, .cohere, .tinyASR:
             LocalTranscriptionModel.availableModels.filter { $0.family == self }
         case .apple: LocalTranscriptionModel.availableModels.filter { $0.family == .apple }
         case .whisper:

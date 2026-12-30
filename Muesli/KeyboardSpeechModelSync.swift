@@ -23,6 +23,7 @@ enum KeyboardSpeechModelSync {
         case .nemotron35: .nemotron
         case .parakeetRealtimeEou120m: .eou320
         case .whisperTinyEnglish, .whisperSmallEnglish, .whisperMediumEnglish, .whisperLargeTurbo: .whisper
+        case .tinyASR: .tinyASR
         // App only: Cohere's MLX models exceed the keyboard's memory limit; the rest
         // until each is measured against it.
         case .appleSpeech, .barkClean, .nemotronUnified, .canary1bV2, .fluidSpeechPro,
@@ -91,12 +92,16 @@ enum KeyboardSpeechModelSync {
                   isDownloaded(model),
                   let source = ModelBackgroundDownloadService.storageDirectory(for: model) else { return nil }
             let extras = whisperTokenizerFiles(for: model)
+            let packID = model == .tinyASR ? TinyASRPreferences.selectedPack().id : nil
+            let baseFingerprint = fingerprint(of: source, extraFiles: extras)
+            let combinedFingerprint = packID.map { "\($0):\(baseFingerprint)" } ?? baseFingerprint
             return Entry(source: source, manifest: KeyboardSpeechModel.Manifest(
                 modelID: model.rawValue,
                 displayName: model.shortName,
                 engineIdentifier: model.engineIdentifier,
                 version: version,
-                sourceFingerprint: fingerprint(of: source, extraFiles: extras)
+                sourceFingerprint: combinedFingerprint,
+                tinyASRPackID: packID
             ), extraFiles: extras)
         })
     }

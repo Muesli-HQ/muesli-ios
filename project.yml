@@ -50,6 +50,8 @@ packages:
     revision: 80d96762fa727f816ffceab76a6529cd12c2726f
   MuesliMetal:
     path: Packages/MuesliMetal
+  TinyASR:
+    path: Packages/TinyASR
 
 targets:
   MuesliDevShare:
@@ -128,6 +130,7 @@ targets:
         product: Qwen35Metal
       - package: MuesliMetal
         product: CohereMetal
+      - package: TinyASR
       - sdk: libsqlite3.tbd
 
   # Side-by-side physical-device lane for validating changes against the
@@ -183,6 +186,7 @@ targets:
         product: Qwen35Metal
       - package: MuesliMetal
         product: CohereMetal
+      - package: TinyASR
       - sdk: libsqlite3.tbd
 
   MuesliLiveActivityExtension:
@@ -231,6 +235,7 @@ targets:
     dependencies:
       - package: FluidAudio
       - package: WhisperKit
+      - package: TinyASR
       - sdk: libsqlite3.tbd
 
   MuesliDevKeyboard:
@@ -257,6 +262,7 @@ targets:
     dependencies:
       - package: FluidAudio
       - package: WhisperKit
+      - package: TinyASR
       - sdk: libsqlite3.tbd
 
   MuesliTests:
@@ -283,6 +289,7 @@ targets:
         GENERATE_INFOPLIST_FILE: true
     dependencies:
       - target: Muesli
+      - package: TinyASR
       - sdk: libsqlite3.tbd
 
   MuesliDevTests:
@@ -296,6 +303,7 @@ targets:
       - path: Tests/MuesliTests/ActionButtonDictationTests.swift
       - path: Tests/MuesliTests/SettingsModelCatalogTests.swift
       - path: Tests/MuesliTests/CohereTranscribeTests.swift
+      - path: Tests/MuesliTests/TinyASRTests.swift
       - path: Tests/MuesliTests/VoiceNoteTranscriptionStopTests.swift
       - path: Shared
       - path: MuesliKeyboard
@@ -312,6 +320,7 @@ targets:
         GENERATE_INFOPLIST_FILE: true
     dependencies:
       - target: MuesliDev
+      - package: TinyASR
       - sdk: libsqlite3.tbd
 
   MuesliUITests:

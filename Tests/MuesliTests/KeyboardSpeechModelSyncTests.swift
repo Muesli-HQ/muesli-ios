@@ -131,6 +131,7 @@ final class KeyboardSpeechModelSyncTests: XCTestCase {
         XCTAssertEqual(KeyboardSpeechModelSync.keyboardVersion(for: .nemotron35), .nemotron)
         XCTAssertEqual(KeyboardSpeechModelSync.keyboardVersion(for: .parakeetRealtimeEou120m), .eou320)
         XCTAssertEqual(KeyboardSpeechModelSync.keyboardVersion(for: .whisperLargeTurbo), .whisper)
+        XCTAssertEqual(KeyboardSpeechModelSync.keyboardVersion(for: .tinyASR), .tinyASR)
         XCTAssertNil(KeyboardSpeechModelSync.keyboardVersion(for: .appleSpeech), "Apple Speech runs natively, nothing to share")
         XCTAssertNil(KeyboardSpeechModelSync.keyboardVersion(for: .cohereTranscribe2), "Cohere MLX models are host-app only")
         XCTAssertNil(KeyboardSpeechModelSync.keyboardVersion(for: .cohereTranscribe2Nano), "Cohere MLX models are host-app only")
@@ -143,9 +144,13 @@ final class KeyboardSpeechModelSyncTests: XCTestCase {
 
     func testKeyboardMemoryLimitGate() {
         let small: UInt64 = 80 * 1_048_576
+        let medium: UInt64 = 104 * 1_048_576
         let large: UInt64 = 177 * 1_048_576
         XCTAssertTrue(Muesli.KeyboardSpeechModel.canHoldModel(memoryLimit: large))
         XCTAssertFalse(Muesli.KeyboardSpeechModel.canHoldModel(memoryLimit: small))
+        XCTAssertFalse(Muesli.KeyboardSpeechModel.canHoldModel(memoryLimit: medium, version: .v3))
+        XCTAssertTrue(Muesli.KeyboardSpeechModel.canHoldModel(memoryLimit: medium, version: .tinyASR))
+        XCTAssertFalse(Muesli.KeyboardSpeechModel.canHoldModel(memoryLimit: small, version: .tinyASR))
         XCTAssertFalse(Muesli.KeyboardSpeechModel.canHoldModel(memoryLimit: nil))
     }
 }

@@ -201,6 +201,8 @@ final class DictationCoordinator {
         }
     }
     var modelPreparation = ModelPreparationState()
+    var selectedTinyASRPack: TinyASRPack = TinyASRPreferences.selectedPack()
+    private(set) var downloadedTinyASRPacks = ModelBackgroundDownloadService.downloadedTinyASRPacks()
     private(set) var downloadedTranscriptionModels = Set(LocalTranscriptionModel.allCases.filter { $0.isDownloaded })
 
     #if DEBUG
@@ -223,10 +225,12 @@ final class DictationCoordinator {
             #endif
         }
         let downloaded = Set(LocalTranscriptionModel.allCases.filter(exists))
-        if downloaded != downloadedTranscriptionModels {
+        let tinyPacks = ModelBackgroundDownloadService.downloadedTinyASRPacks()
+        if downloaded != downloadedTranscriptionModels || tinyPacks != downloadedTinyASRPacks {
             // A download or removal changes which models the keyboard can run.
             requestKeyboardModelSync()
         }
+        downloadedTinyASRPacks = tinyPacks
         downloadedTranscriptionModels = downloaded
         if modelPreparation.isReady, !downloadedTranscriptionModels.contains(selectedTranscriptionModel) {
             modelPreparation = ModelPreparationState(
@@ -4314,6 +4318,100 @@ final class DictationCoordinator {
         selectedTranscriptionModel = model
     }
 
+    var canSwitchTinyASRPack: Bool {
+        canRemoveInactiveModels
+    }
+
+    /// Selects a TinyASR regional language pack, optionally activating and preparing TinyASR.
+    func selectTinyASRPack(_ pack: TinyASRPack, activateModel: Bool = true) {
+        let packChanged = selectedTinyASRPack.id != pack.id
+        // Never tear down or retarget an in-progress recording or transcription.
+        if !canSwitchTinyASRPack, (packChanged || activateModel) {
+            return
+        }
+        TinyASRPreferences.setSelectedPack(pack)
+        selectedTinyASRPack = pack
+        UserDefaults.standard.removeObject(
+            forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey
+        )
+        refreshDownloadedModels()
+        if selectedTranscriptionModel == .tinyASR {
+            if packChanged {
+                modelPreparationTask?.cancel()
+                modelPreparationTask = nil
+                modelPrewarmTask?.cancel()
+                modelPrewarmTask = nil
+                Task { [engine] in await engine.unloadModel(.tinyASR) }
+                modelPreparation = ModelPreparationState(
+                    status: ModelBackgroundDownloadService.isTinyASRPackDownloaded(pack)
+                        ? "Preparing TinyASR (\(pack.id))..."
+                        : "TinyASR (\(pack.id)) is not downloaded",
+                    detail: pack.title
+                )
+            }
+            requestKeyboardModelSync()
+            publishKeyboardModelCatalog()
+            if activateModel {
+                automaticallyPrepareSelectedModelIfNeeded()
+            }
+        } else {
+            requestKeyboardModelSync()
+            publishKeyboardModelCatalog()
+            if activateModel {
+                selectTranscriptionModel(.tinyASR)
+            }
+        }
+    }
+
+    func setTinyASRLanguageOverride(_ code: String?, for pack: TinyASRPack) {
+        TinyASRPreferences.setLanguageOverride(code, for: pack)
+    }
+
+    func canRemoveTinyASRPack(_ pack: TinyASRPack) -> Bool {
+        guard canRemoveInactiveModels else { return false }
+        guard selectedTranscriptionModel == .tinyASR && selectedTinyASRPack.id == pack.id else { return true }
+        return !modelPreparation.isPreparing && !isModelPrewarmInProgress
+    }
+
+    func removeTinyASRPack(_ pack: TinyASRPack) async throws {
+        guard canRemoveTinyASRPack(pack) else {
+            throw TranscriptionModelRemovalError.modelInUse
+        }
+        let isActivePack = selectedTranscriptionModel == .tinyASR && selectedTinyASRPack.id == pack.id
+        isRemovingTranscriptionModel = true
+        defer {
+            refreshDownloadedModels()
+            isRemovingTranscriptionModel = false
+            requestKeyboardModelSync()
+            publishKeyboardModelCatalog()
+            automaticallyPrepareSelectedModelIfNeeded()
+        }
+
+        if isActivePack {
+            modelPreparationTask?.cancel()
+            modelPreparationTask = nil
+            modelPrewarmTask?.cancel()
+            modelPrewarmTask = nil
+            await engine.unloadModel(.tinyASR)
+        }
+
+        try await Task.detached(priority: .userInitiated) {
+            try ModelBackgroundDownloadService.removeTinyASRPack(pack)
+        }.value
+
+        // Recheck after the async delete in case the user picked another pack or model meanwhile.
+        if selectedTranscriptionModel == .tinyASR && selectedTinyASRPack.id == pack.id {
+            UserDefaults.standard.set(
+                LocalTranscriptionModel.tinyASR.rawValue,
+                forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey
+            )
+            modelPreparation = ModelPreparationState(
+                status: "TinyASR (\(pack.id)) removed",
+                detail: "Select this pack again when you want to download it."
+            )
+        }
+    }
+
     private var isAdoptingKeyboardModelPick = false
 
     private var canSelectTranscriptionModelsFromKeyboard: Bool {
@@ -5649,7 +5747,7 @@ final class DictationCoordinator {
                     }
                     audioURL = retainedAudioURL
                     if usesRealtimeStreaming {
-                        if selectedTranscriptionModel == .nemotron35 {
+                        if selectedTranscriptionModel == .nemotron35 || selectedTranscriptionModel == .tinyASR {
                             let finishedText = try await RealtimeTranscriptionRecovery.finishOrUseSavedAudio {
                                 guard !isRecordingSessionCancelled(requestID: request.id),
                                       let currentSession = activeSession ?? session,

@@ -165,6 +165,10 @@ protocol InKeyboardModelTranscribing: AnyObject {
     var canTranscribe: Bool { get }
     /// Still loading (compiling the first time, otherwise a warm load).
     var isPreparing: Bool { get }
+    /// True when the loaded model can consume audio live and emit streaming
+    /// partials + a full-context final result without buffering the whole clip
+    /// or requiring Apple Speech for partials (e.g. TinyASR).
+    var supportsLiveStreaming: Bool { get }
     var displayName: String? { get }
     var engineIdentifier: String? { get }
     /// Longest recording it transcribes; longer ones use Apple Speech.
@@ -175,11 +179,28 @@ protocol InKeyboardModelTranscribing: AnyObject {
     ///   false when there is no other transcript to fall back on: refusing
     ///   would lose the recording for certain, while trying usually works.
     func transcribe(_ samples: [Float], requiresHeadroom: Bool) async throws -> InKeyboardModelTranscript
+    /// Starts a native live streaming session. Returns true if streaming started.
+    func startStreamingSession(onPartial: @escaping @MainActor (String) -> Void) -> Bool
+    /// Pushes 16 kHz mono Float32 samples into the active live streaming session.
+    /// Returns `false` when the streaming queue has reached its soft limit and
+    /// capture should stop cleanly before any audio would be discarded.
+    @discardableResult
+    func appendStreamingSamples(_ samples: [Float]) -> Bool
+    /// Finalizes the active live streaming session and returns the final transcript.
+    func finishStreamingSession() async throws -> InKeyboardModelTranscript
+    /// Discards any active live streaming session without producing a transcript.
+    func cancelStreamingSession()
 }
 
 extension InKeyboardModelTranscribing {
+    var supportsLiveStreaming: Bool { false }
     var maximumAudioSeconds: Double { KeyboardSpeechModel.maximumDurationSeconds }
     func hasRoomToTranscribe(seconds: Double) -> Bool { true }
+    func startStreamingSession(onPartial: @escaping @MainActor (String) -> Void) -> Bool { false }
+    @discardableResult
+    func appendStreamingSamples(_ samples: [Float]) -> Bool { true }
+    func finishStreamingSession() async throws -> InKeyboardModelTranscript { throw CancellationError() }
+    func cancelStreamingSession() {}
 }
 
 /// Records with `WebAudioCapture` and transcribes on the iPhone, so audio never
@@ -222,6 +243,10 @@ final class InKeyboardDictationSession: InKeyboardDictating {
     /// Set per recording from the model in use.
     private var maximumModelSamples = Int(KeyboardSpeechModel.maximumDurationSeconds * WebAudioCapture.sampleRate)
     private var modelTranscriptionTask: Task<Void, Never>?
+    /// True when the keyboard model itself is streaming audio live (e.g. TinyASR),
+    /// supplying both live partials and the final full-context transcript.
+    private var isModelStreamingActive = false
+    private var latestStreamingPartial = ""
 
     init(
         locale: Locale = .current,
@@ -276,15 +301,34 @@ final class InKeyboardDictationSession: InKeyboardDictating {
         self.handlers = handlers
         transcript = InKeyboardTranscriptAccumulator()
         didStartCapture = false
+        modelSamplesOverflowed = false
+        modelSamplesReachedLimit = false
+        lastRoomCheckSecond = -1
+        isModelStreamingActive = false
+        latestStreamingPartial = ""
+        generation += 1
+        let generation = generation
+
+        if usesModel, let model, model.supportsLiveStreaming,
+           model.startStreamingSession(onPartial: { [weak self] partial in
+               guard let self, self.generation == generation, self.handlers != nil else { return }
+               self.latestStreamingPartial = partial
+               self.handlers?.onPartial(partial)
+           }) {
+            isModelStreamingActive = true
+            modelSamples = nil
+            KeyboardDiagnosticsLog.record("inline.engine", [
+                "final": model.engineIdentifier ?? "model",
+                "partials": "model"
+            ])
+            capture.start()
+            return true
+        }
+
         modelSamples = usesModel ? [] : nil
         if let model, usesModel {
             maximumModelSamples = Int(model.maximumAudioSeconds * WebAudioCapture.sampleRate)
         }
-        modelSamplesOverflowed = false
-        modelSamplesReachedLimit = false
-        lastRoomCheckSecond = -1
-        generation += 1
-        let generation = generation
         if let appleRecognizer {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
@@ -327,7 +371,7 @@ final class InKeyboardDictationSession: InKeyboardDictating {
     }
 
     var holdsModelAudio: Bool {
-        handlers != nil && ((modelSamples != nil && !modelSamplesOverflowed) || modelTranscriptionTask != nil)
+        handlers != nil && (isModelStreamingActive || (modelSamples != nil && !modelSamplesOverflowed) || modelTranscriptionTask != nil)
     }
 
     /// With only the model transcribing, a recording that outgrows the free
@@ -344,6 +388,25 @@ final class InKeyboardDictationSession: InKeyboardDictating {
     private func append(_ data: Data, rms: Float) {
         handlers?.onLevel(Double(min(max(rms * 8, 0), 1)))
         let frames = AVAudioFrameCount(data.count / MemoryLayout<Int16>.size)
+        if frames > 0, isModelStreamingActive, let model {
+            guard !modelSamplesReachedLimit else { return }
+            let floats: [Float] = data.withUnsafeBytes { raw in
+                let int16Buffer = raw.bindMemory(to: Int16.self)
+                var out: [Float] = []
+                out.reserveCapacity(int16Buffer.count)
+                let scale = Float(Int16.max)
+                for sample in int16Buffer {
+                    out.append(Float(sample) / scale)
+                }
+                return out
+            }
+            if !model.appendStreamingSamples(floats) {
+                modelSamplesReachedLimit = true
+                KeyboardDiagnosticsLog.record("inline.reachedModelLimit")
+                handlers?.onReachedLimit()
+            }
+            return
+        }
         if frames > 0, modelSamples != nil, !modelSamplesOverflowed, !modelSamplesReachedLimit {
             let total = modelSamples!.count + Int(frames)
             if total > maximumModelSamples || !hasRoomForModelAudio(samples: total) {
@@ -395,6 +458,10 @@ final class InKeyboardDictationSession: InKeyboardDictating {
             return
         }
         request?.endAudio()
+        if isModelStreamingActive, let model {
+            finishStreamingWithModel(model)
+            return
+        }
         if let samples = modelSamples, !modelSamplesOverflowed, !samples.isEmpty, let model {
             transcribeWithModel(model, samples: samples)
             return
@@ -416,6 +483,43 @@ final class InKeyboardDictationSession: InKeyboardDictating {
             try? await Task.sleep(for: Self.finalResultTimeout)
             guard !Task.isCancelled, let self else { return }
             self.complete(with: self.transcript.text, engine: Self.engineIdentifier)
+        }
+    }
+
+    /// Finalizes a native live streaming session (e.g. TinyASR) and delivers its
+    /// full-context second-pass transcript. Keeps `isModelStreamingActive` set until
+    /// completion or `reset()` so cancelling mid-finalization also cancels the native
+    /// streaming session instead of letting a queued finish run.
+    private func finishStreamingWithModel(_ model: any InKeyboardModelTranscribing) {
+        let generation = generation
+        let fallbackPartial = latestStreamingPartial.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackEngine = model.engineIdentifier ?? Self.engineIdentifier
+        modelTranscriptionTask = Task { @MainActor [weak self] in
+            let result: Result<InKeyboardModelTranscript, Error>
+            do {
+                result = .success(try await model.finishStreamingSession())
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, self.generation == generation, !Task.isCancelled else { return }
+            self.isModelStreamingActive = false
+            self.modelTranscriptionTask = nil
+            switch result {
+            case .success(let output):
+                // Honor an empty final transcript (e.g. retracted noise/silence) instead of
+                // pasting an earlier partial that the second pass retracted.
+                let trimmed = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.complete(with: trimmed, engine: output.engineIdentifier)
+            case .failure(let error):
+                KeyboardDiagnosticsLog.record("inline.modelFailed", [
+                    "reason": String(String(describing: error).prefix(48))
+                ])
+                if !fallbackPartial.isEmpty {
+                    self.complete(with: fallbackPartial, engine: fallbackEngine)
+                } else {
+                    self.fail(error.localizedDescription)
+                }
+            }
         }
     }
 
@@ -523,6 +627,11 @@ final class InKeyboardDictationSession: InKeyboardDictating {
         finalResultTimeoutTask = nil
         modelTranscriptionTask?.cancel()
         modelTranscriptionTask = nil
+        if isModelStreamingActive {
+            model?.cancelStreamingSession()
+            isModelStreamingActive = false
+        }
+        latestStreamingPartial = ""
         modelSamples = nil
         modelSamplesOverflowed = false
         modelSamplesReachedLimit = false

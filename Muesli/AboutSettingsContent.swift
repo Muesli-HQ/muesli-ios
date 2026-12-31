@@ -332,5 +332,29 @@ struct OpenSourceLibrary: Identifiable, Equatable {
             icon: "cylinder",
             url: URL(string: "https://sqlite.org")!
         ),
+        OpenSourceLibrary(
+            id: "chime",
+            name: "Chime 2",
+            license: "CC BY-SA 4.0",
+            detail: "Luke Steuber’s on-device English typing model. The keyboard includes the original weights, vocabulary and training data credits.",
+            icon: "keyboard",
+            url: URL(string: "https://huggingface.co/lukeslp/chime")!
+        ),
+        OpenSourceLibrary(
+            id: "aalto-ite",
+            name: "Aalto ITE typing dataset",
+            license: "CC BY 4.0",
+            detail: "Correction confidence trained on English typing examples from Katri Leino’s Aalto ITE dataset.",
+            icon: "keyboard",
+            url: URL(string: "https://doi.org/10.5281/zenodo.12528163")!
+        ),
+        OpenSourceLibrary(
+            id: "tatoeba",
+            name: "Tatoeba",
+            license: "CC BY 2.0 FR",
+            detail: "Word statistics and neural context scoring for keyboard suggestions, trained on English sentences.",
+            icon: "text.word.spacing",
+            url: URL(string: "https://tatoeba.org")!
+        ),
     ]
 }

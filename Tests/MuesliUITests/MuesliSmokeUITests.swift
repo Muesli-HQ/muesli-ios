@@ -475,10 +475,13 @@ final class MuesliSmokeUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Status"].exists)
 
         let about = app.staticTexts["About"]
-        for _ in 0..<5 where !about.exists {
+        // A partially visible row can receive a tap on the floating tab bar.
+        let settingsTab = app.buttons["tab.settings"]
+        for _ in 0..<5 {
+            if about.exists && about.isHittable && about.frame.maxY < settingsTab.frame.minY { break }
             app.swipeUp()
         }
-        XCTAssertTrue(about.exists)
+        XCTAssertTrue(about.isHittable)
         about.tap()
 
         XCTAssertTrue(app.staticTexts["About"].waitForExistence(timeout: 5))

@@ -1,25 +1,34 @@
 import SwiftUI
 
 struct KeyboardRootView: View {
-    static let preferredHeight: CGFloat = 245
-
-    private static let recorderBodyHeight: CGFloat = 84
-    private static let activeStatusWidth: CGFloat = 100
-    private static let activeControlButtonWidth: CGFloat = 120
-    private static let activeWaveformBarCount = 34
+    private static let activeStatusWidth: CGFloat = 92
+    private static let activeWaveformBarCount = 22
 
     @Bindable var controller: KeyboardController
+    let typing: KeyboardTypingController
 
     var body: some View {
-        VStack(spacing: 5) {
-            keyboardDeck
-            helperKeys
+        VStack(spacing: 0) {
+            keyboardBar
+                .frame(height: typing.metrics.barHeight)
+                .padding(.horizontal, MuesliTheme.spacing8)
+            if typing.page == .emoji {
+                EmojiGrid(rowHeight: typing.metrics.rowHeight) { emoji in
+                    controller.haptics.play(.emoji)
+                    UIDevice.current.playInputClick()
+                    typing.type(emoji)
+                }
+                .frame(height: typing.metrics.rowHeight * 3)
+            }
+            KeyboardKeys(typing: typing, haptics: controller.haptics) {
+                controller.switchInputMode()
+            }
+            .frame(height: typing.page == .emoji ? typing.metrics.rowHeight : typing.metrics.keysHeight)
         }
-        .padding(.horizontal, MuesliTheme.spacing8)
-        .padding(.top, 4)
-        .padding(.bottom, 5)
+        .padding(.top, KeyboardMetrics.topPadding)
+        .padding(.bottom, KeyboardMetrics.bottomPadding)
         .frame(maxWidth: .infinity)
-        .frame(height: Self.preferredHeight, alignment: .bottom)
+        .frame(height: typing.metrics.totalHeight, alignment: .bottom)
         .transaction { transaction in
             if !controller.isLaunchSettled {
                 transaction.animation = nil
@@ -41,65 +50,179 @@ struct KeyboardRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
-    private var keyboardDeck: some View {
-        VStack(spacing: 7) {
-            Capsule()
-                .fill(MuesliTheme.textSecondary.opacity(0.7))
-                .frame(width: 40, height: 4)
 
-            header
+    // MARK: - Voice
 
+    private var keyboardBar: some View {
+        Group {
             if controller.showsActiveWaveform {
                 activeRecorder
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            } else if controller.hasPendingSetupVerification {
+                HStack(spacing: 4) {
+                    verifySetupButton
+                    dismissButton
+                }
             } else {
                 readyRecorder
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-        .muesliKeyboardDeckSurface()
+        .transition(.opacity)
         .animation(.snappy(duration: 0.22), value: controller.showsActiveWaveform)
         .animation(.snappy(duration: 0.22), value: controller.primaryButtonRole)
     }
 
-    private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            headerContent(showsWordmark: true)
-            headerContent(showsWordmark: false)
+    private var readyRecorder: some View {
+        HStack(spacing: 4) {
+            keyboardMenu
+            if controller.dictationPhase == .failed && !typing.isTypingWord {
+                Text(controller.statusText)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(MuesliTheme.textSecondary)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity)
+            } else if typing.suggestions.isEmpty {
+                Spacer(minLength: 0)
+            } else {
+                suggestionBar
+            }
+            primaryActionButton
         }
     }
 
-    private func headerContent(showsWordmark: Bool) -> some View {
-        HStack(spacing: showsWordmark ? MuesliTheme.spacing8 : MuesliTheme.spacing4) {
-            Image("MuesliAppIcon")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 28, height: 28)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .accessibilityHidden(true)
-
-            if showsWordmark {
-                Text("muesli")
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(MuesliTheme.textPrimary)
-                    .fixedSize()
+    private var verifySetupButton: some View {
+        Button(action: controller.verifyKeyboardSetup) {
+            VStack(spacing: 0) {
+                Label("Verify Muesli Keyboard", systemImage: "checkmark.shield.fill")
+                Text(controller.setupVerificationDetail).font(.system(size: 11))
             }
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 38)
+                .background(MuesliTheme.accent, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("keyboard.verifySetup")
+    }
 
-            Spacer()
+    private var showsTranscript: Bool {
+        controller.isInKeyboardCaptureActive && !controller.isStartingCapture
+            && controller.showsInKeyboardLiveTranscript && controller.showsLiveTranscript
+    }
 
-            transcriptionModelMenu
-
-            KeyboardIconKey(systemImage: "chevron.down", accessibilityLabel: "Dismiss keyboard") {
-                controller.dismissKeyboard()
+    @ViewBuilder private var cancelButton: some View {
+        if controller.canCancelActiveDictation {
+            KeyboardIconKey(systemImage: "xmark", accessibilityLabel: "Cancel") {
+                controller.cancelActiveDictation()
             }
         }
     }
 
-    private var transcriptionModelMenu: some View {
+    private var dismissButton: some View {
+        KeyboardIconKey(systemImage: "keyboard.chevron.compact.down", accessibilityLabel: "Dismiss keyboard") {
+            controller.dismissKeyboard()
+        }
+    }
+
+    private var recorderAction: some View {
+        HStack(spacing: 4) {
+            if controller.primaryButtonRole != .transcribing { primaryActionButton }
+            dismissButton
+        }
+    }
+
+    private var activeRecorder: some View {
+        Group {
+            if controller.isPreparingInKeyboardModel || showsTranscript {
+                HStack(spacing: MuesliTheme.spacing8) {
+                    cancelButton
+                    activeTextStrip
+                    recorderAction
+                }
+            } else {
+                GeometryReader { geometry in
+                    // Equal side columns keep the meter centered even when Stop disappears.
+                    let side = min(132, max(104, geometry.size.width * 0.33))
+                    let width = max(0, geometry.size.width - 2 * side - 12)
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            cancelButton
+                            recordingStatus
+                        }
+                        .frame(width: side, alignment: .leading)
+                        waveform(width: width)
+                            .frame(width: width)
+                            .clipped()
+                        Color.clear
+                            .frame(width: side)
+                            .overlay(alignment: .trailing) { recorderAction }
+                    }
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+            }
+        }
+    }
+
+    private var recordingStatus: some View {
+        HStack(spacing: 6) {
+            if showsStatusSpinner {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(activeStatusColor)
+                    .accessibilityHidden(true)
+            }
+
+            Text(activeStatusText)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(activeStatusColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+        }
+    }
+
+    private func waveform(width: CGFloat) -> some View {
+        MuesliInlineWaveformView(
+            mode: controller.waveformMode,
+            color: activeStatusColor,
+            level: controller.waveformLevel,
+            style: .monochrome,
+            barCount: min(Self.activeWaveformBarCount, max(12, Int(width / 4.2))),
+            spacing: 2.2,
+            framesPerSecond: 30,
+            refreshDriver: .inputLevel
+        )
+        .frame(height: 24)
+        // Grey and flat until the mic is actually listening.
+        .opacity(controller.isStartingCapture ? 0.35 : 1)
+    }
+
+    // MARK: - Suggestions
+
+    private var suggestionBar: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(typing.suggestions.enumerated()), id: \.offset) { index, suggestion in
+                if index > 0 {
+                    Rectangle()
+                        .fill(MuesliTheme.textTertiary.opacity(0.5))
+                        .frame(width: 1, height: 18)
+                }
+                KeyboardSuggestionButton(suggestion: suggestion) {
+                    controller.haptics.play(.suggestion)
+                    typing.accept(suggestion)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var keyboardMenu: some View {
         Menu {
+            if controller.canInsertLatest {
+                Button("Insert latest", systemImage: "text.insert") { controller.insertLatestDictation() }
+            }
+            Button("Dismiss keyboard", systemImage: "keyboard.chevron.compact.down") { controller.dismissKeyboard() }
             Section("Transcription model") {
                 ForEach(controller.readyTranscriptionModels) { model in
                     Button {
@@ -119,135 +242,33 @@ struct KeyboardRootView: View {
             if let settingsURL = controller.settingsURL {
                 Divider()
                 Link(destination: settingsURL) {
-                    Label("Manage downloaded models…", systemImage: "gearshape")
+                    Label("Muesli settings", systemImage: "gearshape")
                 }
             }
         } label: {
-            HStack(spacing: 5) {
+            Group {
                 if controller.isModelSelectionPending {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(MuesliTheme.textSecondary)
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image("MuesliAppIcon")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 30, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-
-                Text(controller.modelChipTitle)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.76)
-
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
             }
-            .foregroundStyle(MuesliTheme.textPrimary)
-            .padding(.horizontal, 9)
-            .frame(height: 32)
-            .background(MuesliTheme.accent.opacity(0.10), in: Capsule())
-            .overlay(Capsule().strokeBorder(MuesliTheme.accent.opacity(0.30), lineWidth: 1))
-            .contentShape(Capsule())
+            .frame(width: 44, height: typing.metrics.barHeight)
+            .contentShape(Rectangle())
         }
         .menuOrder(.fixed)
-        .accessibilityLabel("Transcription model")
+        .accessibilityLabel("Muesli keyboard options and transcription model")
         .accessibilityValue(controller.modelChipTitle)
     }
 
-    private var readyRecorder: some View {
-        Group {
-            if controller.hasPendingSetupVerification {
-                VStack(spacing: 5) {
-                    Button(action: controller.verifyKeyboardSetup) {
-                        Label("Verify Muesli Keyboard", systemImage: "checkmark.shield.fill")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 48)
-                            .background(MuesliTheme.accent, in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("keyboard.verifySetup")
-
-                    Text(controller.setupVerificationDetail)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(MuesliTheme.textSecondary)
-                        .lineLimit(1)
-                }
-            } else {
-                VStack(spacing: MuesliTheme.spacing8) {
-                    primaryActionButton(isProminent: true)
-
-                    HStack(spacing: MuesliTheme.spacing8) {
-                        if controller.dictationPhase == .failed {
-                            Text(controller.statusText)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(MuesliTheme.textSecondary)
-                                .lineLimit(2)
-                        }
-
-                        if controller.canInsertLatest {
-                            Button {
-                                controller.insertLatestDictation()
-                            } label: {
-                                Label("Insert latest", systemImage: "text.insert")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(MuesliTheme.recording)
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 32)
-                                    .background(MuesliTheme.recording.opacity(0.14), in: Capsule())
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .frame(height: 32)
-                }
-            }
-        }
-        .frame(height: Self.recorderBodyHeight)
-    }
-
-    private var activeRecorder: some View {
-        VStack(spacing: MuesliTheme.spacing8) {
-            activeWaveformStrip
-            HStack(spacing: MuesliTheme.spacing8) {
-                Group {
-                    if controller.canCancelActiveDictation {
-                        KeyboardControlButton(
-                            title: "Cancel",
-                            tint: MuesliTheme.destructive,
-                            action: controller.cancelActiveDictation
-                        )
-                    } else {
-                        Color.clear
-                            .frame(height: 40)
-                    }
-                }
-                .frame(width: Self.activeControlButtonWidth)
-
-                primaryActionButton(isProminent: false)
-                    .frame(width: Self.activeControlButtonWidth)
-            }
-        }
-        .frame(height: Self.recorderBodyHeight)
-    }
-
-    private var activeWaveformStrip: some View {
+    private var activeTextStrip: some View {
         HStack(spacing: MuesliTheme.spacing8) {
-            HStack(spacing: 6) {
-                if showsStatusSpinner {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(activeStatusColor)
-                        .accessibilityHidden(true)
-                }
-
-                Text(activeStatusText)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(activeStatusColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .frame(width: Self.activeStatusWidth, alignment: .leading)
+            recordingStatus
+                .frame(width: Self.activeStatusWidth, alignment: .leading)
 
             HStack(spacing: MuesliTheme.spacing4) {
                 if controller.isPreparingInKeyboardModel {
@@ -258,10 +279,7 @@ struct KeyboardRootView: View {
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("keyboard.preparingModel")
-                } else if controller.isInKeyboardCaptureActive
-                    && !controller.isStartingCapture
-                    && controller.showsInKeyboardLiveTranscript
-                    && controller.showsLiveTranscript {
+                } else {
                     Text(controller.liveTranscript)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(MuesliTheme.textPrimary)
@@ -269,20 +287,6 @@ struct KeyboardRootView: View {
                         .truncationMode(.head)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("keyboard.liveTranscript")
-                } else {
-                    MuesliInlineWaveformView(
-                        mode: controller.waveformMode,
-                        color: activeStatusColor,
-                        level: controller.waveformLevel,
-                        style: .monochrome,
-                        barCount: Self.activeWaveformBarCount,
-                        spacing: 2.2,
-                        framesPerSecond: 30,
-                        refreshDriver: .inputLevel
-                    )
-                    .frame(height: 24)
-                    // Grey and flat until the mic is actually listening.
-                    .opacity(controller.isStartingCapture ? 0.35 : 1)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -299,49 +303,11 @@ struct KeyboardRootView: View {
         )
     }
 
-    private var helperKeys: some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 5) {
-                KeyboardTextKey(".") { controller.insertTextKey(".") }
-                KeyboardTextKey(",") { controller.insertTextKey(",") }
-                KeyboardTextKey("?") { controller.insertTextKey("?") }
-                KeyboardTextKey("!") { controller.insertTextKey("!") }
-                KeyboardTextKey("'") { controller.insertTextKey("'") }
-                KeyboardRepeatingTextKey(systemImage: "delete.left", accessibilityLabel: "Delete") {
-                    controller.deleteBackward()
-                }
-            }
-
-            HStack(spacing: 5) {
-                if let settingsURL = controller.settingsURL {
-                    Link(destination: settingsURL) {
-                        KeyboardTextKeyLabel(systemImage: "gearshape.fill")
-                    }
-                    .buttonStyle(.plain)
-                    .muesliKeyboardKeySurface()
-                    .accessibilityLabel("Muesli settings")
-                    .frame(maxWidth: 58)
-                }
-
-                KeyboardTextKey("ABC") { controller.switchInputMode() }
-                    .frame(maxWidth: 66)
-
-                KeyboardTextKey("space") { controller.insertSpace() }
-
-                KeyboardTextKey("return") { controller.insertReturn() }
-                    .frame(maxWidth: 96)
-
-                KeyboardTextKey(":") { controller.insertTextKey(":") }
-                    .frame(maxWidth: 58)
-            }
-        }
-    }
-
     @ViewBuilder
-    private func primaryActionButton(isProminent: Bool) -> some View {
+    private var primaryActionButton: some View {
         if controller.opensMuesliFromPrimaryButton, let launchURL = controller.launchURL {
             Link(destination: launchURL) {
-                primaryActionLabel(isProminent: isProminent)
+                primaryActionLabel
             }
             .simultaneousGesture(TapGesture().onEnded {
                 controller.primaryLaunchAction()
@@ -352,33 +318,24 @@ struct KeyboardRootView: View {
             Button {
                 controller.primaryAction()
             } label: {
-                primaryActionLabel(isProminent: isProminent)
+                primaryActionLabel
             }
             .buttonStyle(.plain)
             .disabled(controller.isPrimaryButtonDisabled)
         }
     }
 
-    private func primaryActionLabel(isProminent: Bool) -> some View {
-        HStack(spacing: MuesliTheme.spacing8) {
-            Image(systemName: controller.primaryButtonIcon)
-                .font(.system(size: isProminent ? 21 : 15, weight: .bold))
-            Text(primaryActionTitle)
-                .font(.system(size: isProminent ? 19 : 16, weight: .bold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-        }
-        .foregroundStyle(primaryForeground)
-        .frame(maxWidth: .infinity)
-        .frame(height: isProminent ? 44 : 36)
-        .background(primaryBackground, in: RoundedRectangle(cornerRadius: isProminent ? 15 : 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: isProminent ? 15 : 12, style: .continuous)
-                .strokeBorder(primaryBorder, lineWidth: 1)
-        )
-        .shadow(color: primaryShadow, radius: isProminent ? 12 : 8, x: 0, y: 5)
-        .opacity(controller.isPrimaryButtonDisabled ? 0.55 : 1)
-        .contentShape(RoundedRectangle(cornerRadius: isProminent ? 15 : 12, style: .continuous))
+    private var primaryActionLabel: some View {
+        Image(systemName: controller.primaryButtonIcon)
+            .font(.system(size: 15, weight: .bold))
+            .foregroundStyle(primaryForeground)
+            .frame(width: 36, height: 36)
+            .background(primaryBackground, in: Capsule())
+            .overlay(Capsule().strokeBorder(primaryBorder, lineWidth: 1))
+            .opacity(controller.isPrimaryButtonDisabled ? 0.55 : 1)
+            .frame(minWidth: 44, minHeight: typing.metrics.barHeight)
+            .contentShape(Rectangle())
+            .accessibilityLabel(primaryActionTitle)
     }
 
     private var activeStatusText: String {
@@ -448,38 +405,33 @@ struct KeyboardRootView: View {
         return Color.white.opacity(0.18)
     }
 
-    private var primaryShadow: Color {
-        if controller.stylesPrimaryButtonAsStop {
-            return MuesliTheme.destructive.opacity(0.22)
-        }
-
-        return MuesliTheme.recording.opacity(0.22)
-    }
 }
 
-private struct KeyboardControlButton: View {
-    let title: String
-    let tint: Color
+private struct KeyboardSuggestionButton: View {
+    let suggestion: KeyboardSuggestion
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(tint)
-                .frame(maxWidth: .infinity)
-                .frame(height: 36)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(tint.opacity(0.10))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(tint.opacity(0.16), lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            Text(suggestion.kind == .literal ? "\u{201C}\(suggestion.text)\u{201D}" : suggestion.text)
+                .font(.system(size: 17, weight: suggestion.kind == .correction ? .semibold : .regular))
+                .foregroundStyle(MuesliTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background {
+                    if suggestion.kind == .correction {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(MuesliTheme.surfacePrimary)
+                            .padding(.vertical, 3)
+                    }
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityHint(suggestion.kind == .literal ? "Keeps what you typed" : "Inserts this word")
+        .accessibilityIdentifier("keyboard.suggestion")
     }
 }
 
@@ -517,159 +469,38 @@ private struct KeyboardIconLabel: View {
     }
 }
 
-private struct KeyboardTextKey: View {
-    let title: String?
-    let systemImage: String?
-    let accessibilityLabel: String?
-    let action: () -> Void
+/// Only the glyphs are visible. The full cell remains tappable and swipes
+/// scroll the grid without typing the emoji under the finger.
+private struct EmojiGrid: View {
+    let rowHeight: CGFloat
+    let insert: (String) -> Void
 
-    init(_ title: String, action: @escaping () -> Void) {
-        self.title = title
-        self.systemImage = nil
-        self.accessibilityLabel = title
-        self.action = action
-    }
-
-    init(systemImage: String, accessibilityLabel: String, action: @escaping () -> Void) {
-        self.title = nil
-        self.systemImage = systemImage
-        self.accessibilityLabel = accessibilityLabel
-        self.action = action
-    }
+    private static let items = Array(
+        "😀😂❤️🤣🥰👍😊😍🙏😭😘🔥😅😉🙃🤔😬😢😡🤯🥳😴👎👏👋🎉✅😎🥹" +
+        "😄😁😆😇🙂😌🤩😋😜🤪🤗🤭🫣🫡🫠😐🙄😮😨🥺🤫🤐🤓🧐😷🤒🤧🥶🥵😈👻💀🤖💩" +
+        "🤝🙌💪👌✌️🤞🫶✋🤚👊🤟👉👈☝️👇👀💯💥✨⭐️💫🌈☀️🌙⚡️💧❄️🌊🌸🌹🍀🌴" +
+        "🧡💛💚💙💜🖤🤍🤎💔💕💖💘💌🐶🐱🐭🐰🦊🐻🐼🐯🦁🐸🐵🐥🦄🐝🦋🐢🐬" +
+        "🍎🍉🍓🍒🥑🍕🍔🍟🌮🍜🍿🍰🎂🍫☕️🧋🍻🥂⚽️🏀🎾🏆🎯🎮🎧🎤🎶🎬📷🚀✈️🚗🏠" +
+        "💡📱💻⌚️🎁🎈📝📍🚨⏰🔒🔑💰🔔💬❌⭕️⚠️❓❗️💤♻️🌍🏳️‍🌈"
+    )
 
     var body: some View {
-        Button(action: action) {
-            KeyboardTextKeyLabel(title: title, systemImage: systemImage)
+        let side = min(56, max(42, rowHeight - 8))
+        ScrollView(.horizontal) {
+            LazyHGrid(rows: Array(repeating: GridItem(.fixed(rowHeight), spacing: 0), count: 3), spacing: 0) {
+                ForEach(Self.items.indices, id: \.self) { i in
+                    let emoji = String(Self.items[i])
+                    Button { insert(emoji) } label: {
+                        Text(emoji)
+                            .font(.system(size: min(34, rowHeight * 0.62)))
+                            .frame(width: side, height: rowHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 6)
         }
-        .buttonStyle(.plain)
-        .muesliKeyboardKeySurface()
-        .accessibilityLabel(accessibilityLabel ?? title ?? systemImage ?? "")
-    }
-}
-
-private struct KeyboardRepeatingTextKey: View {
-    let systemImage: String
-    let accessibilityLabel: String
-    let action: () -> Void
-
-    @State private var repeatTask: Task<Void, Never>?
-
-    var body: some View {
-        KeyboardTextKeyLabel(title: nil, systemImage: systemImage)
-            .muesliKeyboardKeySurface()
-            .accessibilityLabel(accessibilityLabel)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction {
-                action()
-            }
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in startRepeatingIfNeeded() }
-                    .onEnded { _ in stopRepeating() }
-            )
-            .onDisappear {
-                stopRepeating()
-            }
-    }
-
-    private func startRepeatingIfNeeded() {
-        guard repeatTask == nil else { return }
-        action()
-        repeatTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(360))
-            while !Task.isCancelled {
-                action()
-                try? await Task.sleep(for: .milliseconds(65))
-            }
-        }
-    }
-
-    private func stopRepeating() {
-        repeatTask?.cancel()
-        repeatTask = nil
-    }
-}
-
-private struct KeyboardTextKeyLabel: View {
-    var title: String?
-    var systemImage: String?
-
-    var body: some View {
-        Group {
-            if let systemImage {
-                Image(systemName: systemImage)
-                    .font(.system(size: 23, weight: .semibold))
-            } else {
-                Text(title ?? "")
-                    .font(.system(size: textSize, weight: .medium))
-                    .minimumScaleFactor(0.8)
-            }
-        }
-        .foregroundStyle(MuesliTheme.textPrimary)
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 38)
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private var textSize: CGFloat {
-        switch title {
-        case "space", "return":
-            15
-        case "ABC":
-            16
-        default:
-            22
-        }
-    }
-}
-
-private extension View {
-    func muesliKeyboardDeckSurface() -> some View {
-        modifier(MuesliKeyboardDeckSurfaceModifier())
-    }
-
-    func muesliKeyboardKeySurface(tint: Color? = nil) -> some View {
-        modifier(MuesliKeyboardKeySurfaceModifier(tint: tint))
-    }
-}
-
-private struct MuesliKeyboardDeckSurfaceModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-
-        content
-            .background {
-                shape.fill(.regularMaterial)
-                shape.fill(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.08),
-                            Color.white.opacity(0.025)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-            }
-            .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
-            .shadow(color: Color(hex: 0x02060C).opacity(0.26), radius: 16, x: 0, y: 8)
-    }
-}
-
-private struct MuesliKeyboardKeySurfaceModifier: ViewModifier {
-    let tint: Color?
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        let keyTint = tint ?? Color.white
-
-        content
-            .background {
-                shape.fill(.ultraThinMaterial)
-                shape.fill(keyTint.opacity(tint == nil ? 0.035 : 0.10))
-            }
-            .overlay(shape.strokeBorder(keyTint.opacity(tint == nil ? 0.10 : 0.22), lineWidth: 1))
-            .shadow(color: Color(hex: 0x02060C).opacity(0.28), radius: 4, x: 0, y: 2)
-            .contentShape(shape)
+        .scrollIndicators(.hidden)
     }
 }

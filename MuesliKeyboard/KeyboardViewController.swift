@@ -2,50 +2,70 @@ import SwiftUI
 import UIKit
 
 final class KeyboardViewController: UIInputViewController {
+    private let chime = ChimePredictor()
     private let controller = KeyboardController()
+    private let typing = KeyboardTypingController(
+        engine: KeyboardSuggestionEngine(
+            model: .bundled, isSpelledCorrectly: KeyboardSpelling.isCorrect, spellingGuesses: KeyboardSpelling.guesses
+        )
+    )
+    private lazy var textTarget = KeyboardProxyTarget(viewController: self)
     private var inKeyboardDictation: InKeyboardDictationSession?
     private var hostingController: UIHostingController<KeyboardRootView>?
-    private let launchSnapshotView = UIImageView()
     private var keyboardHeightConstraint: NSLayoutConstraint?
-    private var hasEnteredAppearance = false
+    private var surfaceHeightConstraint: NSLayoutConstraint?
     private var isKeyboardPresented = false
     private var hasActivatedKeyboardRuntime = false
+    private var vocabularyTask: Task<Void, Never>?
     private var appearanceGuard = MuesliKeyboardAppearanceGuard()
-    private var stableGeometryFrameCount = 0
-    private var launchSnapshotWidth: CGFloat = 0
-    private var launchGeometryDisplayLink: CADisplayLink?
-    private var launchFallbackWorkItem: DispatchWorkItem?
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        controller.onResultsChanged = { [weak self] in
+            guard let self, self.isKeyboardPresented else { return }
+            self.reloadVocabulary()
+        }
 
         // Keep UIKit's system-created input view, but declare the keyboard's
         // settled height before its first presentation. The host temporarily
         // supplies full-screen and intermediate required heights on iOS 26;
         // this 999-priority request declares the final envelope without
-        // fighting those required constraints. The launch snapshot masks the
-        // transient negotiation until both model and presentation settle.
+        // fighting those required constraints. Keep a single live surface
+        // pinned to the bottom while the host negotiates intermediate heights.
         inputView?.allowsSelfSizing = false
         inputView?.backgroundColor = .clear
         inputView?.isOpaque = false
         view.backgroundColor = .clear
         view.isOpaque = false
+        updateMetrics()
         if let inputView {
             let heightConstraint = inputView.heightAnchor.constraint(
-                equalToConstant: KeyboardRootView.preferredHeight
+                equalToConstant: typing.metrics.totalHeight
             )
             heightConstraint.priority = UILayoutPriority(999)
+            heightConstraint.isActive = true
             keyboardHeightConstraint = heightConstraint
         }
 
         controller.textInserter = { [weak self] text in
             self?.textDocumentProxy.insertText(text)
+            self?.typing.documentChanged()
         }
-        controller.textDeleter = { [weak self] count in
-            guard count > 0 else { return }
-            for _ in 0..<count {
-                self?.textDocumentProxy.deleteBackward()
+        typing.target = textTarget
+        typing.engine.dictionaryCompletions = KeyboardSpelling.completions
+        typing.predictWords = { [weak self] context, words in
+            guard let self, self.isKeyboardPresented else { return [:] }
+            // Reserve Parakeet's loading budget plus Chime's cold-load allowance.
+            if KeyboardParakeetEngine.shared.isPreparing,
+               KeyboardParakeetEngine.availableMemory() < KeyboardSpeechModel.requiredAvailableBytes + 28 * 1_048_576 {
+                self.typing.waitingForSpeech = true
+                return [:]
             }
+            if self.controller.showsActiveWaveform && KeyboardParakeetEngine.availableMemory() < 32 * 1_048_576 {
+                await self.chime.unload()
+                return [:]
+            }
+            return (try? await self.chime.predict(context, words: words)) ?? [:]
         }
         controller.inputModeSwitcher = { [weak self] in
             self?.advanceToNextInputMode()
@@ -54,10 +74,9 @@ final class KeyboardViewController: UIInputViewController {
             self?.dismissKeyboard()
         }
         controller.currentFullAccess = { [weak self] in self?.hasFullAccess ?? false }
-        controller.prepareInitialPresentationState()
 
         let hostingController = UIHostingController(
-            rootView: KeyboardRootView(controller: controller)
+            rootView: KeyboardRootView(controller: controller, typing: typing)
         )
         hostingController.sizingOptions = []
         hostingController.view.backgroundColor = .clear
@@ -67,28 +86,15 @@ final class KeyboardViewController: UIInputViewController {
         addChild(hostingController)
         view.addSubview(hostingController.view)
         hostingController.view.translatesAutoresizingMaskIntoConstraints = false
+        let surfaceHeight = hostingController.view.heightAnchor.constraint(equalToConstant: typing.metrics.totalHeight)
+        surfaceHeightConstraint = surfaceHeight
         NSLayoutConstraint.activate([
+            surfaceHeight,
             hostingController.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             hostingController.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            hostingController.view.topAnchor.constraint(equalTo: view.topAnchor),
             hostingController.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         hostingController.didMove(toParent: self)
-
-        launchSnapshotView.translatesAutoresizingMaskIntoConstraints = false
-        launchSnapshotView.backgroundColor = .clear
-        launchSnapshotView.contentMode = .scaleToFill
-        launchSnapshotView.clipsToBounds = true
-        launchSnapshotView.isUserInteractionEnabled = false
-        launchSnapshotView.accessibilityElementsHidden = true
-        view.addSubview(launchSnapshotView)
-        NSLayoutConstraint.activate([
-            launchSnapshotView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            launchSnapshotView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            launchSnapshotView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            launchSnapshotView.heightAnchor.constraint(equalToConstant: KeyboardRootView.preferredHeight)
-        ])
-        refreshLaunchSnapshot()
     }
 
     private func configureInlineDictation() {
@@ -104,6 +110,10 @@ final class KeyboardViewController: UIInputViewController {
         let parakeet = KeyboardParakeetEngine.shared
         parakeet.onReady = { [weak self] in
             self?.controller.refreshInKeyboardAvailability()
+        }
+        parakeet.onPreparationFinished = { [weak self] in
+            guard let self, self.isKeyboardPresented else { return }
+            self.typing.retryAfterSpeech()
         }
         parakeet.prepareIfPossible()
         controller.onTranscriptionModelChanged = {
@@ -121,6 +131,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
+        typing.clearPredictions()
+        Task { [chime] in await chime.memoryWarning() }
         guard controller.isInKeyboardCaptureActive == false else { return }
         KeyboardDiagnosticsLog.record("parakeet.memoryWarning", [
             "footprintMB": String(KeyboardParakeetEngine.footprint() / 1_048_576)
@@ -134,118 +146,138 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     override func viewWillAppear(_ animated: Bool) {
-        configureInlineDictation()
-        appearanceGuard.beginAppearance()
-        controller.isLaunchSettled = false
-        controller.prepareInitialPresentationState()
-        refreshLaunchSnapshot()
-        launchSnapshotView.isHidden = false
-
         super.viewWillAppear(animated)
-
+        appearanceGuard.beginAppearance()
         isKeyboardPresented = true
-        hasEnteredAppearance = true
         hasActivatedKeyboardRuntime = false
-        stableGeometryFrameCount = 0
-        view.setNeedsUpdateConstraints()
-        inputView?.setNeedsUpdateConstraints()
-        startLaunchGeometryGate()
-    }
+        controller.isLaunchSettled = false
+        updateMetrics()
 
-    override func updateViewConstraints() {
-        super.updateViewConstraints()
-
-        guard hasEnteredAppearance, let keyboardHeightConstraint else { return }
-        keyboardHeightConstraint.constant = KeyboardRootView.preferredHeight
-        if !keyboardHeightConstraint.isActive {
-            keyboardHeightConstraint.isActive = true
-        }
+        // The active field and typing preferences are needed for the first key.
+        // Leave database reconciliation to the single observer startup after presentation.
+        let access = hasFullAccess
+        controller.haptics.configure(access ? KeyboardTypingPreferences.haptics() : .off)
+        if !access, inKeyboardDictation != nil { configureInlineDictation() }
+        typing.engine.personal = KeyboardPersonalWords()
+        controller.prepareLaunchRequestIfNeeded()
+        typing.begin()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
-        let laidOutWidth = view.bounds.width
-        guard isKeyboardPresented,
-              !hasActivatedKeyboardRuntime,
-              !launchSnapshotView.isHidden,
-              laidOutWidth > 0,
-              abs(laidOutWidth - launchSnapshotWidth) > 1 else { return }
-        refreshLaunchSnapshot()
+        updateMetrics()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        activateKeyboardRuntimeIfNeeded()
+        updateNextKeyboardKey()
+    }
+
+    override func textDidChange(_ textInput: UITextInput?) {
+        super.textDidChange(textInput)
+        typing.documentChanged()
+    }
+
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        super.selectionDidChange(textInput)
+        typing.hostSelectionChanged()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        controller.haptics.configure(.off)
         appearanceGuard.endAppearance()
         super.viewWillDisappear(animated)
 
         isKeyboardPresented = false
-        hasEnteredAppearance = false
-        stopLaunchGeometryGate()
+        vocabularyTask?.cancel()
+        typing.engine.personal = KeyboardPersonalWords()
+        typing.clearPredictions()
+        Task { [chime] in await chime.unload() }
         controller.isLaunchSettled = false
-        launchSnapshotView.isHidden = false
 
         controller.stopObservingSharedState()
     }
 }
 
 private extension KeyboardViewController {
-    static let settledHeightTolerance: CGFloat = 1
-    static let requiredStableGeometryFrames = 2
-
-    func startLaunchGeometryGate() {
-        stopLaunchGeometryGate()
-
-        let displayLink = CADisplayLink(target: self, selector: #selector(evaluateLaunchGeometry))
-        displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-        displayLink.add(to: .main, forMode: .common)
-        launchGeometryDisplayLink = displayLink
-
-        let fallback = DispatchWorkItem { [weak self] in
-            self?.activateKeyboardRuntimeIfNeeded()
-        }
-        launchFallbackWorkItem = fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: fallback)
+    /// Only accurate once connected to the app being typed in, so not before the keyboard appears.
+    func updateNextKeyboardKey() {
+        let isNeeded = needsInputModeSwitchKey
+        if typing.showsNextKeyboard != isNeeded { typing.showsNextKeyboard = isNeeded }
     }
 
-    func stopLaunchGeometryGate() {
-        launchGeometryDisplayLink?.invalidate()
-        launchGeometryDisplayLink = nil
-        launchFallbackWorkItem?.cancel()
-        launchFallbackWorkItem = nil
-        stableGeometryFrameCount = 0
+    func updateMetrics() {
+        guard view.bounds.width > 0 else { return }
+        let metrics = KeyboardMetrics.current(
+            width: view.bounds.width, verticalSizeClass: traitCollection.verticalSizeClass
+        )
+        guard metrics != typing.metrics else { return }
+        typing.metrics = metrics
+        surfaceHeightConstraint?.constant = metrics.totalHeight
+        keyboardHeightConstraint?.constant = metrics.totalHeight
     }
 
-    @objc
-    func evaluateLaunchGeometry() {
-        let targetHeight = KeyboardRootView.preferredHeight
-        let modelHeight = inputView?.bounds.height ?? view.bounds.height
-        let presentationHeight = inputView?.layer.presentation()?.bounds.height
-            ?? view.layer.presentation()?.bounds.height
-            ?? modelHeight
-        let modelIsSettled = abs(modelHeight - targetHeight) <= Self.settledHeightTolerance
-        let presentationIsSettled = abs(presentationHeight - targetHeight) <= Self.settledHeightTolerance
-
-        if modelIsSettled && presentationIsSettled {
-            stableGeometryFrameCount += 1
-        } else {
-            stableGeometryFrameCount = 0
+    /// Teaches suggestions the user's dictionary, recent dictations, contact
+    /// names and text replacements. All of it is already on the device.
+    func loadPersonalWords() {
+        let generation = appearanceGuard.generation
+        // The callback can arrive off-main, but UIKit isolates lexicon entries to the main actor.
+        requestSupplementaryLexicon { @Sendable [weak self] lexicon in
+            DispatchQueue.main.async {
+                guard let self, self.appearanceGuard.generation == generation else { return }
+                var words: Set<String> = [], replacements: [String: String] = [:]
+                for entry in lexicon.entries {
+                    let input = KeyboardPersonalWords.key(entry.userInput)
+                    if input == KeyboardPersonalWords.key(entry.documentText) { words.insert(input) } else { replacements[input] = entry.documentText }
+                }
+                self.typing.engine.lexicon = words
+                self.typing.engine.replacements = replacements
+                self.typing.documentChanged()
+            }
         }
+        reloadVocabulary()
+    }
 
-        guard stableGeometryFrameCount >= Self.requiredStableGeometryFrames else { return }
-        activateKeyboardRuntimeIfNeeded()
+    private func reloadVocabulary() {
+        vocabularyTask?.cancel()
+        typing.engine.personal = KeyboardPersonalWords()
+        typing.documentChanged()
+        guard hasFullAccess else { return }
+        let generation = appearanceGuard.generation
+        vocabularyTask = Task { [weak self] in
+            let read = Task.detached(priority: .utility) { () -> KeyboardPersonalWords? in
+                guard !Task.isCancelled else { return nil }
+                let store = SharedStore()
+                let results = try? store.recentResults(limit: 300)
+                guard !Task.isCancelled else { return nil }
+                let words = try? store.customWords()
+                guard !Task.isCancelled else { return nil }
+                return KeyboardPersonalWords(
+                    dictations: results?.map(\.text) ?? [],
+                    customWords: words?.filter(\.isEnabled).map { $0.replacement ?? $0.word } ?? []
+                )
+            }
+            let personal = await withTaskCancellationHandler {
+                await read.value
+            } onCancel: {
+                read.cancel()
+            }
+            guard let personal, !Task.isCancelled, let self, self.appearanceGuard.generation == generation, self.hasFullAccess else { return }
+            self.typing.engine.personal = personal
+            self.typing.documentChanged()
+        }
     }
 
     func activateKeyboardRuntimeIfNeeded() {
         guard isKeyboardPresented, !hasActivatedKeyboardRuntime else { return }
         let generation = appearanceGuard.generation
         hasActivatedKeyboardRuntime = true
-        stopLaunchGeometryGate()
-        revealLiveKeyboardSurface()
 
-        // Start App Group reads and observable updates on the next run-loop
-        // turn, after the settled geometry has already been presented. Keep
-        // launch animations disabled while the observer performs its first
-        // reconciliation so presentation state cannot visibly cross-fade.
+        // A layout pass can happen at the beginning of the slide-in. Wait for
+        // viewDidAppear before starting SQLite, WebKit and speech model work.
+        // A rapid app switch invalidates work belonging to the previous field.
         DispatchQueue.main.async { [weak self] in
             guard let self,
                   self.appearanceGuard.acceptsDeferredWork(
@@ -253,8 +285,17 @@ private extension KeyboardViewController {
                     isPresented: self.isKeyboardPresented,
                     hasActivatedRuntime: self.hasActivatedKeyboardRuntime
                   ) else { return }
-            self.controller.currentFullAccess = { [weak self] in self?.hasFullAccess ?? false }
             self.controller.startObservingSharedState(hasOpenAccess: self.hasFullAccess)
+            self.loadPersonalWords()
+            // Give touch handling a turn between observer setup and creating WebKit.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.appearanceGuard.acceptsDeferredWork(
+                    from: generation, isPresented: self.isKeyboardPresented,
+                    hasActivatedRuntime: self.hasActivatedKeyboardRuntime
+                ) else { return }
+                self.configureInlineDictation()
+                self.controller.refreshInKeyboardAvailability()
+            }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
                 guard let self,
@@ -268,41 +309,31 @@ private extension KeyboardViewController {
         }
     }
 
-    func refreshLaunchSnapshot() {
-        let width = view.bounds.width
-        guard width > 0 else { return }
-        launchSnapshotWidth = width
+}
 
-        let snapshotHost = UIHostingController(
-            rootView: KeyboardRootView(controller: controller)
-        )
-        snapshotHost.sizingOptions = []
-        snapshotHost.view.backgroundColor = .clear
-        snapshotHost.view.isOpaque = false
-        snapshotHost.view.frame = CGRect(
-            x: 0,
-            y: 0,
-            width: width,
-            height: KeyboardRootView.preferredHeight
-        )
-        snapshotHost.view.setNeedsLayout()
-        snapshotHost.view.layoutIfNeeded()
+/// Lets the keys click, if the user has keyboard clicks on.
+extension UIInputView: @retroactive UIInputViewAudioFeedback {
+    public var enableInputClicksWhenVisible: Bool { true }
+}
 
-        let format = UIGraphicsImageRendererFormat()
-        format.opaque = false
-        format.scale = max(view.traitCollection.displayScale, 1)
-        let renderer = UIGraphicsImageRenderer(
-            size: snapshotHost.view.bounds.size,
-            format: format
-        )
-        launchSnapshotView.image = renderer.image { context in
-            snapshotHost.view.layer.render(in: context.cgContext)
-        }
+@MainActor
+private final class KeyboardProxyTarget: KeyboardTextTarget {
+    private weak var viewController: UIInputViewController?
+    private var proxy: (any UITextDocumentProxy)? { viewController?.textDocumentProxy }
+
+    init(viewController: UIInputViewController) {
+        self.viewController = viewController
     }
 
-    func revealLiveKeyboardSurface() {
-        UIView.performWithoutAnimation {
-            launchSnapshotView.isHidden = true
-        }
-    }
+    var documentID: UUID? { proxy?.documentIdentifier }
+    var textBeforeCursor: String { proxy?.documentContextBeforeInput ?? "" }
+    var textAfterCursor: String { proxy?.documentContextAfterInput ?? "" }
+    var hasSelection: Bool { proxy?.selectedText?.isEmpty == false }
+    var capitalization: UITextAutocapitalizationType { proxy?.autocapitalizationType ?? .sentences }
+    var autocorrection: UITextAutocorrectionType { proxy?.autocorrectionType ?? .default }
+    var fieldType: UIKeyboardType { proxy?.keyboardType ?? .default }
+    var returnKey: UIReturnKeyType { proxy?.returnKeyType ?? .default }
+    func insert(_ text: String) { proxy?.insertText(text) }
+    func deleteBackward() { proxy?.deleteBackward() }
+    func moveCursor(by offset: Int) { proxy?.adjustTextPosition(byCharacterOffset: offset) }
 }

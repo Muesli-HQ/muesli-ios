@@ -155,6 +155,11 @@ struct SharedStore: Sendable {
         try database().resultsHistory()
     }
 
+    /// The newest dictations, without decoding the whole history (the keyboard has little memory).
+    func recentResults(limit: Int) throws -> [DictationResult] {
+        try database().recentResults(limit: limit)
+    }
+
     /// Reads every persisted input to the voice-note presentation from one
     /// SQLite snapshot so the UI never observes a result page paired with an
     /// older session or transcript inventory.
@@ -1188,6 +1193,15 @@ private struct SharedStoreDatabase {
     func resultsHistory() throws -> [DictationResult] {
         try withDatabase { db in
             try resultsHistory(db: db)
+        }
+    }
+
+    func recentResults(limit: Int) throws -> [DictationResult] {
+        try withDatabase { db in
+            try queryBlobs(
+                "SELECT payload FROM result_history WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT ?",
+                db: db
+            ) { try bind(limit, to: $0, at: 1) }.map { try decoder.decode(DictationResult.self, from: $0) }
         }
     }
 

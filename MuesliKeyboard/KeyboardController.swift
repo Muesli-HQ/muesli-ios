@@ -14,6 +14,7 @@ final class KeyboardController {
     private var eventObservationTask: Task<Void, Never>?
     private var commandAcknowledgementTask: Task<Void, Never>?
     private var visibilityHeartbeatTask: Task<Void, Never>?
+    let haptics = KeyboardHaptics()
     var currentFullAccess: (() -> Bool)?
     private var latestResultID: UUID?
     private var preparedRequest: DictationRequest?
@@ -39,7 +40,6 @@ final class KeyboardController {
     var dictationPhase: DictationPhase = .idle
     var launchURL: URL?
     var textInserter: (@MainActor (String) -> Void)?
-    var textDeleter: (@MainActor (Int) -> Void)?
     var inputModeSwitcher: (@MainActor () -> Void)?
     var keyboardDismisser: (@MainActor () -> Void)?
     var liveTranscript = ""
@@ -47,7 +47,6 @@ final class KeyboardController {
     var isLaunchSettled = false
     var modelCatalog: KeyboardTranscriptionModelCatalog?
     var setupVerificationChallenge: KeyboardSetupVerificationChallenge?
-    private var lastInsertedCharacterCount = 0
     private var canUseRuntimeStart = false
     /// Muesli reports a live session (its mic is kept on, or it is running
     /// this keyboard's request), so dictation goes to the app and any model it
@@ -338,6 +337,7 @@ final class KeyboardController {
 
     /// Fires after the keyboard switches models, so its in-keyboard engine
     /// can load the new one.
+    var onResultsChanged: (@MainActor () -> Void)?
     var onTranscriptionModelChanged: (@MainActor () -> Void)?
 
     /// Switches at once: the keyboard dictates without the app, so it can't
@@ -393,7 +393,7 @@ final class KeyboardController {
 
     private func startHandoffDictation(viaRuntime: Bool) {
         needsForegroundStart = false
-        MuesliHaptics.dictationStart()
+        haptics.play(.dictationStart)
         KeyboardDiagnosticsLog.record("intent.start", [
             "canUseRuntimeStart": viaRuntime ? "yes" : "no",
             "appPhase": latestRuntimeStatus?.phase.rawValue ?? "unknown",
@@ -459,7 +459,7 @@ final class KeyboardController {
             return
         }
 
-        MuesliHaptics.dictationStop()
+        haptics.play(.dictationStop)
         KeyboardDiagnosticsLog.record("intent.stop", [
             "request": String(activeRequestID.uuidString.prefix(8).lowercased()),
             "localPhase": dictationPhase.rawValue
@@ -483,37 +483,12 @@ final class KeyboardController {
         }
     }
 
-    func insertSpace() {
-        insertText(" ")
-    }
-
-    func insertTextKey(_ text: String) {
-        insertText(text)
-    }
-
-    func insertReturn() {
-        insertText("\n")
-    }
-
     func switchInputMode() {
         inputModeSwitcher?()
     }
 
     func dismissKeyboard() {
         keyboardDismisser?()
-    }
-
-    func clearInsertedText() {
-        let deleteCount = max(lastInsertedCharacterCount, 1)
-        textDeleter?(deleteCount)
-        lastInsertedCharacterCount = 0
-        statusText = deleteCount > 1 ? "Cleared" : "Deleted"
-    }
-
-    func deleteBackward() {
-        textDeleter?(1)
-        lastInsertedCharacterCount = 0
-        statusText = "Deleted"
     }
 
     func cancelActiveDictation() {
@@ -535,7 +510,7 @@ final class KeyboardController {
             return
         }
 
-        MuesliHaptics.dictationStop()
+        haptics.play(.dictationStop)
         do {
             try store.saveKeyboardHandoffState(.init(
                 requestID: activeRequestID,
@@ -569,8 +544,6 @@ final class KeyboardController {
     }
 
     func startObservingSharedState(hasOpenAccess: Bool = true) {
-        hasOpenAccessForSetup = hasOpenAccess
-        refreshSetupVerificationChallenge()
         KeyboardDiagnosticsLog.record("keyboard.appeared")
         markKeyboardVisible(hasOpenAccess: hasOpenAccess)
         visibilityHeartbeatTask?.cancel()
@@ -596,7 +569,10 @@ final class KeyboardController {
                     self.refreshModelCatalog()
                 case .liveTranscriptChanged:
                     self.refreshLiveTranscript()
-                case .handoffStatusChanged, .resultChanged, .ownershipChanged:
+                case .resultChanged:
+                    self.onResultsChanged?()
+                    self.refreshLatestDictation()
+                case .handoffStatusChanged, .ownershipChanged:
                     self.refreshLatestDictation()
                 case .commandChanged, .modelSelectionRequested:
                     break
@@ -645,12 +621,7 @@ final class KeyboardController {
     func stopObservingSharedState() {
         abandonInKeyboardDictationForDisappearance()
         needsForegroundStart = false
-        // The waveform renders live microphone input. Off screen there is none,
-        // so holding the last level is wrong -- and the controller outlives a
-        // dismissal, so that stale level gets baked into the launch snapshot
-        // and replayed for a moment on the way back in. Settle it now; the
-        // refresh in prepareInitialPresentationState repopulates it from the
-        // app's published status if a recording is still running.
+        // Never show a previous recording's level or text when returning to the keyboard.
         inputLevel = 0
         liveTranscript = ""
 
@@ -1382,7 +1353,6 @@ final class KeyboardController {
 
     private func insertText(_ text: String) {
         textInserter?(text)
-        lastInsertedCharacterCount = text.count
     }
 }
 
@@ -1484,7 +1454,7 @@ extension KeyboardController {
             return false
         }
 
-        MuesliHaptics.dictationStart()
+        haptics.play(.dictationStart)
         KeyboardDiagnosticsLog.record("inline.start")
         inKeyboardRequestID = requestID
         inKeyboardPartialTranscript = ""
@@ -1499,7 +1469,7 @@ extension KeyboardController {
 
     fileprivate func finishInKeyboardDictation() {
         guard isInKeyboardCaptureActive, dictationPhase == .recording else { return }
-        MuesliHaptics.dictationStop()
+        haptics.play(.dictationStop)
         dictationPhase = .transcribing
         inputLevel = 0
         statusText = "Transcribing"
@@ -1508,7 +1478,7 @@ extension KeyboardController {
 
     fileprivate func cancelInKeyboardDictation() {
         guard isInKeyboardCaptureActive else { return }
-        MuesliHaptics.dictationStop()
+        haptics.play(.dictationStop)
         inKeyboardDictation?.cancel()
         KeyboardDiagnosticsLog.record("inline.cancelled")
         resetInKeyboardState(status: "Cancelled")

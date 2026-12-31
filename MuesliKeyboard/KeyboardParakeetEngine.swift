@@ -33,6 +33,7 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
     /// Fires when the model becomes ready, so Record can stop requiring
     /// Apple Speech.
     var onReady: (() -> Void)?
+    var onPreparationFinished: (() -> Void)?
     private var loadAttempt: UUID?
 
     var isReady: Bool {
@@ -143,6 +144,7 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
                 }
                 self.state = .ready(runner, manifest)
                 self.onReady?()
+                self.onPreparationFinished?()
                 KeyboardSpeechModel.endLoad(manifest)
                 KeyboardDiagnosticsLog.record("parakeet.ready", [
                     "model": manifest.modelID,
@@ -153,6 +155,7 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
             } catch {
                 guard let self, self.loadAttempt == attempt else { return }
                 self.state = .unavailable
+                self.onPreparationFinished?()
                 KeyboardSpeechModel.endLoad(manifest)
                 KeyboardSpeechModel.markUnsupported(manifest)
                 KeyboardDiagnosticsLog.record("parakeet.loadFailed", [
@@ -272,6 +275,7 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
     /// Frees the model, for example on a memory warning. The next appearance
     /// loads it again.
     func unload() {
+        let cancelledPreparation = isPreparing
         if case .loading(let task, let manifest) = state {
             task.cancel()
             // A deliberate unload is not a crash: clear the loading marker so
@@ -283,6 +287,7 @@ final class KeyboardParakeetEngine: InKeyboardModelTranscribing {
         }
         state = .idle
         loadAttempt = nil
+        if cancelledPreparation { onPreparationFinished?() }
     }
 
     // MARK: - Memory

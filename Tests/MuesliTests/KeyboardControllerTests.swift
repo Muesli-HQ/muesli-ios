@@ -40,6 +40,17 @@ final class KeyboardControllerTests: XCTestCase {
         try await super.tearDown()
     }
 
+    func testDeletingDictationNotifiesVocabularyObserver() async throws {
+        let result = DictationResult(requestID: requestID, text: "Saved speech", engineIdentifier: "test")
+        try store.saveResult(result)
+        let invalidated = expectation(description: "Reload keyboard vocabulary")
+        controller.onResultsChanged = { invalidated.fulfill() }
+        controller.startObservingSharedState()
+        defer { controller.stopObservingSharedState() }
+        try store.deleteResult(result)
+        await fulfillment(of: [invalidated], timeout: 2)
+    }
+
     func testCopyFallbackSettlesExistingKeyboardAfterReturningToHost() throws {
         try store.claimRequest(.init(id: requestID))
         try store.saveKeyboardHandoffState(handoff(.recordingStarted))
@@ -618,6 +629,7 @@ final class KeyboardControllerTests: XCTestCase {
 private final class StubEventBus: CrossProcessEventStreaming, @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [CrossProcessEvent] = []
+    private var subscriber: AsyncStream<CrossProcessEvent>.Continuation?
 
     var postedEvents: [CrossProcessEvent] {
         lock.lock()
@@ -628,12 +640,16 @@ private final class StubEventBus: CrossProcessEventStreaming, @unchecked Sendabl
     func post(_ event: CrossProcessEvent) {
         lock.lock()
         storage.append(event)
+        let current = subscriber
         lock.unlock()
+        current?.yield(event)
     }
 
-    /// Never yields: these tests drive refreshes explicitly so assertions are
-    /// deterministic rather than racing a notification.
     func events() -> AsyncStream<CrossProcessEvent> {
-        AsyncStream { _ in }
+        let (stream, continuation) = AsyncStream<CrossProcessEvent>.makeStream()
+        lock.lock()
+        subscriber = continuation
+        lock.unlock()
+        return stream
     }
 }

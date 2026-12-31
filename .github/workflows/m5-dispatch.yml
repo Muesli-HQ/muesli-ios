@@ -1,0 +1,41 @@
+name: Dispatch private iOS CI
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [in_progress]
+permissions: {}
+concurrency:
+  group: ios-m5-dispatch-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: >-
+      vars.M5_CI_ENABLED == 'true' && github.repository == 'Muesli-HQ/muesli-ios' &&
+      github.ref == 'refs/heads/main' && github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == 'pHequals7' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 95
+    environment: m5-dispatch
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: read
+      statuses: write
+    steps:
+      # Only use the trusted default-branch helper. Never check out the PR here.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/dispatch-ios-m5.sh
+          sparse-checkout-cone-mode: false
+      - name: Dispatch verified merge and relay result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE_TOKEN: ${{ secrets.M5_DISPATCH_TOKEN }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          test -n "$PRIVATE_TOKEN"
+          bash scripts/dispatch-ios-m5.sh "$RUN"

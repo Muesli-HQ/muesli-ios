@@ -2,69 +2,66 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
 
+permissions:
+  contents: read
+  statuses: read
+
+concurrency:
+  group: ci-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'self-host' && format('-ignore-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: macos-latest
+    # Unrelated labels must never replace a required build with a skipped success.
+    name: ${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'self-host' && 'ignored-label-event' || 'build' }}
+    if: (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'self-host'
+    runs-on: >-
+      ${{ github.repository == 'Muesli-HQ/muesli-ios' &&
+          github.event_name == 'pull_request' && github.base_ref == 'main' &&
+          github.actor == 'pHequals7' && github.triggering_actor == 'pHequals7' &&
+          github.event.pull_request.user.login == 'pHequals7' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          contains(github.event.pull_request.labels.*.name, 'self-host') &&
+          'ubuntu-latest' || 'macos-latest' }}
+    timeout-minutes: 100
     steps:
+      - name: Verify M5 merge ${{ github.sha }}
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          context="ios-m5/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          echo "Waiting for the private M5. Manual dispatch: bash scripts/dispatch-ios-m5.sh $GITHUB_RUN_ID"
+          for ((i=0; i<285; i++)); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/statuses?per_page=100" |
+              jq -r --arg context "$context" 'first(.[] | select(.context == $context and
+                (.creator.login == "pHequals7" or .creator.login == "github-actions[bot]")) | .state) // ""')
+            case "$state" in
+              success) exit 0 ;;
+              error|failure) echo "::error::Private iOS checks failed"; exit 1 ;;
+              "") if ((i >= 25)); then echo "::error::M5 dispatch was not received"; exit 1; fi ;;
+            esac
+            sleep 20
+          done
+          echo "::error::Timed out waiting for M5"; exit 1
       - uses: actions/checkout@v4
+        if: runner.os == 'macOS'
         with:
           submodules: recursive
+          persist-credentials: false
       - name: Install XcodeGen
+        if: runner.os == 'macOS'
         run: brew install xcodegen
-      - name: Generate project
-        run: xcodegen generate
-      - name: Select iPhone simulator
-        id: simulator
-        run: |
-          SIMULATOR_UDID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ && /Shutdown|Booted/ { print $2; exit }')"
-          if [ -z "$SIMULATOR_UDID" ]; then
-            echo "No available iPhone simulator found"
-            xcrun simctl list devices available
-            exit 1
-          fi
-          echo "udid=$SIMULATOR_UDID" >> "$GITHUB_OUTPUT"
-      - name: Build for simulator
-        run: |
-          xcodebuild \
-            -project MuesliiOS.xcodeproj \
-            -scheme Muesli \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-      # The Dynamic Island test is skipped here: CI simulators often don't
-      # show the Live Activity in time, so it failed on unrelated changes.
-      # Run it locally with -only-testing.
-      - name: Run unit and UI tests
-        run: |
-          xcodebuild \
-            test \
-            -project MuesliiOS.xcodeproj \
-            -scheme Muesli \
-            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
-            -skip-testing:MuesliUITests/MuesliSmokeUITests/testShortcutWaveformInDynamicIsland \
-            -enableCodeCoverage YES \
-            -resultBundlePath TestResults.xcresult \
-            CODE_SIGNING_ALLOWED=NO
-
-      # Reported, not gated. A floor is only meaningful once there is a
-      # baseline worth holding, and gating on a number nobody chose tends to
-      # produce tests written to move the number. Pass --fail-under-watched to
-      # scripts/coverage-summary.py once the watched files have settled.
-      - name: Report code coverage
-        if: always()
-        run: |
-          if [ ! -d TestResults.xcresult ]; then
-            echo "No result bundle produced; skipping coverage report."
-            exit 0
-          fi
-          xcrun xccov view --report --json TestResults.xcresult > coverage.json
-          python3 scripts/coverage-summary.py coverage.json | tee -a "$GITHUB_STEP_SUMMARY"
-
+      - name: Build and run iOS unit and UI tests
+        if: runner.os == 'macOS'
+        run: bash scripts/ios-ci.sh
       - name: Upload test results
-        if: always()
+        if: always() && runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: test-results

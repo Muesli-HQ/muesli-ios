@@ -23,7 +23,18 @@ bash scripts/dispatch-ios-m5.sh PUBLIC_CI_RUN_ID
 
 The private workflow `Muesli-HQ/muesli-private-ci/pr-ios.yml` verifies the
 label, author, repository, current head and merge ref. It uses an isolated
-checkout on the existing M5 with Xcode 26.6, the iOS simulator and watchOS SDK.
+checkout on the M5 with `/Applications/Xcode.app`. Complete first launch and
+install the iOS simulator runtime, watchOS SDK and Metal Toolchain for that
+Xcode before running CI. Verify with the same user that runs the agent.
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcodebuild -checkFirstLaunchStatus
+xcrun simctl list devices available
+xcrun --sdk watchsimulator --show-sdk-version
+xcrun metal --version
+```
+
 The M5 receives no dispatch token. Test results stay in the private run.
 The public job only waits for the status on its exact merge SHA, keyed by
 run ID and attempt. The dispatcher checks the private test step and rechecks

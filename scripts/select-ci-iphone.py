@@ -40,7 +40,16 @@ def select_phone(inventory):
     if not phones:
         runtimes = list(inventory["devices"])
         sys.exit(f"No available iPhone. Check Xcode iOS runtimes and devices. Runtimes: {runtimes}")
-    return min(phones, key=lambda d: d["state"] != "Booted")["udid"]
+    # Settings tests exercise the Action Button. Prefer a known supported
+    # device even if Xcode lists newer, unrecognized hardware first.
+    supported = {"iPhone-17", "iPhone-17-Pro", "iPhone-17-Pro-Max", "iPhone-17e",
+                 "iPhone-Air", "iPhone-16", "iPhone-16-Plus", "iPhone-16-Pro",
+                 "iPhone-16-Pro-Max", "iPhone-16e", "iPhone-15-Pro", "iPhone-15-Pro-Max"}
+    def priority(device):
+        model = device["deviceTypeIdentifier"].rsplit(".", 1)[-1]
+        return model not in supported, device["state"] != "Booted"
+
+    return min(phones, key=priority)["udid"]
 
 
 if __name__ == "__main__":

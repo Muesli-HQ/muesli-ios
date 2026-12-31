@@ -419,8 +419,8 @@ struct KeyboardSuggestionEngine {
         }
         // Acronyms and names like "iPhone" are typed on purpose.
         guard partial.dropFirst().allSatisfy({ !$0.isUppercase }) else { return nil }
-        if let contraction = contraction(of: key) { return Self.matchCase(contraction, of: partial) }
         guard key.count >= 2, !personal.isKnown(key), !lexicon.contains(key) else { return nil }
+        if let contraction = contraction(of: key) { return Self.matchCase(contraction, of: partial) }
 
         if let spatial = spatialCorrection(key, probability) {
             return spatial.lowercased() == key ? nil : Self.matchCase(spatial, of: partial)

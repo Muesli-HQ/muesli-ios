@@ -95,10 +95,14 @@ final class KeyboardKeysView: UIView {
         laidOutWidth = bounds.width
         let rows = KeyboardLayout.rows(page: content.page, field: content.field, showsNextKeyboard: content.showsNextKeyboard)
         let frames = content.metrics.frames(for: rows, width: bounds.width)
-        // A finger still down keeps its key only if that key is still there.
-        for touch in Array(presses.keys) { _ = release(touch) }
-        preview.isHidden = true
         let nextKeys = rows.flatMap { $0 }
+        // Keep the original tap and hold timer unless its slot changed actions.
+        for (touch, press) in presses {
+            if !nextKeys.indices.contains(press.key) || nextKeys[press.key] != keys[press.key] {
+                release(touch)
+            }
+        }
+        defer { restorePressedCaps() }
         // Intermediate host widths and field changes can leave the key set
         // intact. Reuse its labels, symbol views and accessibility elements.
         if keys == nextKeys, laidOutLetterSize == content.metrics.letterSize {
@@ -126,6 +130,20 @@ final class KeyboardKeysView: UIView {
         }
         touchAreas = Self.touchAreas(frames: frames, rowHeight: content.metrics.rowHeight, width: bounds.width)
         refreshCaps()
+    }
+
+    private func restorePressedCaps() {
+        for press in presses.values {
+            let cap = caps[press.key]
+            cap.isPressed = true
+            if press.isMovingCursor {
+                caps.forEach { $0.contentAlpha = 0.25 }
+            } else if press.isChoosing {
+                preview.reposition(over: cap.frame, in: bounds)
+            } else if case .character = keys[press.key].action {
+                showPreview(for: press.key)
+            }
+        }
     }
 
     static func touchAreas(frames: [[CGRect]], rowHeight: CGFloat, width: CGFloat) -> [CGRect] {
@@ -471,6 +489,7 @@ enum KeyboardColors {
 /// Shows the pressed letter above the finger, or the letters a held key offers.
 private final class KeyPreviewView: UIView {
     private var labels: [UILabel] = []
+    private var originalChoices: [String] = []
     private var choices: [String] = []
     private var selected = 0
     private var isChoosing: Bool { choices.count > 1 }
@@ -494,6 +513,7 @@ private final class KeyPreviewView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func show(_ choices: [String], over key: CGRect, in bounds: CGRect) {
+        originalChoices = choices
         self.choices = choices
         selected = 0
         labels.forEach { $0.removeFromSuperview() }
@@ -521,6 +541,13 @@ private final class KeyPreviewView: UIView {
         layer.shadowPath = UIBezierPath(roundedRect: CGRect(origin: .zero, size: frame.size), cornerRadius: layer.cornerRadius).cgPath
         refreshSelection()
         isHidden = false
+    }
+
+    func reposition(over key: CGRect, in bounds: CGRect) {
+        let previous = choices[selected]
+        show(originalChoices, over: key, in: bounds)
+        selected = choices.firstIndex(of: previous) ?? selected
+        refreshSelection()
     }
 
     func select(at x: CGFloat) {

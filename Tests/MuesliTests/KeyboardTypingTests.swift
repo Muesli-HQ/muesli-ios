@@ -323,6 +323,18 @@ final class KeyboardTypingTests: XCTestCase {
         XCTAssertEqual(field.before, "I don't, ok")
     }
 
+    func testKnownNamesOverrideContractionsButNotExplicitReplacements() throws {
+        var engine = try engine()
+        XCTAssertEqual(engine.output(before: "Cant", autocorrects: true).correction, "Can't")
+        engine.lexicon = ["cant"]
+        XCTAssertNil(engine.output(before: "Cant", autocorrects: true).correction)
+        engine.lexicon = []
+        engine.personal = KeyboardPersonalWords(dictations: ["Call Cant", "Ask Cant"])
+        XCTAssertNil(engine.output(before: "Cant", autocorrects: true).correction)
+        engine.replacements = ["cant": "Canterbury"]
+        XCTAssertEqual(engine.output(before: "Cant", autocorrects: true).correction, "Canterbury")
+    }
+
     func testCommonSlips() throws {
         for (typed, expected) in [
             "I dont": "don't", "youre": "you're", "I cant": "can't", "i": "I", "and i": "I", "im": "I'm",
@@ -782,6 +794,33 @@ final class KeyboardTypingTests: XCTestCase {
         typing.delete()
         XCTAssertEqual(field.before, "❤️")
         XCTAssertEqual(typing.page, .emoji)
+    }
+
+    func testHeldLetterSurvivesRelayoutButDoesNotBecomeANumber() {
+        final class FirstKeyTouch: UITouch {
+            override func location(in view: UIView?) -> CGPoint { CGPoint(x: 19, y: 24) }
+        }
+        let view = KeyboardKeysView(typing: typing, haptics: KeyboardHaptics(), onNextKeyboard: {})
+        view.frame = CGRect(x: 0, y: 0, width: 393, height: 220)
+        var content = KeyboardKeysView.Content(page: .letters, shift: typing.shift, field: .text,
+                                               returnKey: .default, showsNextKeyboard: false, metrics: .phone)
+        view.update(content)
+        let touch = FirstKeyTouch()
+        view.touchesBegan([touch], with: nil)
+        view.bounds.size.width = 430
+        view.layoutIfNeeded()
+        content.returnKey = .send
+        view.update(content)
+        XCTAssertEqual(field.before, "")
+        view.touchesEnded([touch], with: nil)
+        XCTAssertEqual(field.before, "Q")
+
+        let next = FirstKeyTouch()
+        view.touchesBegan([next], with: nil)
+        content.page = .numbers
+        view.update(content)
+        view.touchesEnded([next], with: nil)
+        XCTAssertEqual(field.before, "Q")
     }
 
     func testKeysFillTheWidthWithoutGapsBetweenTouchAreas() {

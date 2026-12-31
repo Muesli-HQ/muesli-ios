@@ -5,14 +5,8 @@ xcodegen generate
 # Prefer an already booted iPhone and avoid creating or cloning simulators.
 udid=${IOS_CI_SIMULATOR_UDID:-}
 if [[ -z "$udid" ]]; then
-  udid=$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
-phones = [d for runtime, devices in json.load(sys.stdin)["devices"].items()
-          if ".iOS-" in runtime for d in devices if ".iPhone-" in d.get("deviceTypeIdentifier", "")
-          and d["state"] in ("Shutdown", "Booted")]
-if not phones:
-    sys.exit("No iPhone simulator available for the selected Xcode")
-print(min(phones, key=lambda d: d["state"] != "Booted")["udid"])')
+  echo "Selecting iPhone with $(xcrun --find simctl)"
+  udid=$(/usr/bin/python3 scripts/select-ci-iphone.py)
 fi
 echo "Testing on $udid"
 common=(-project MuesliiOS.xcodeproj -scheme Muesli CODE_SIGNING_ALLOWED=NO)
@@ -24,7 +18,7 @@ fi
 xcodebuild "${common[@]}" -destination 'generic/platform=iOS Simulator' build
 # CI simulators do not reliably present Live Activities in the Dynamic Island.
 result=0
-xcodebuild test "${common[@]}" -destination "platform=iOS Simulator,id=$udid" \
+caffeinate -du xcodebuild test "${common[@]}" -destination "platform=iOS Simulator,id=$udid" \
   -parallel-testing-enabled NO \
   -skip-testing:MuesliUITests/MuesliSmokeUITests/testShortcutWaveformInDynamicIsland \
   -enableCodeCoverage YES -resultBundlePath TestResults.xcresult || result=$?

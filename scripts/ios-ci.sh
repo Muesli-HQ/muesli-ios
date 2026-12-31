@@ -6,7 +6,7 @@ xcodegen generate
 udid=${IOS_CI_SIMULATOR_UDID:-}
 if [[ -z "$udid" ]]; then
   echo "Selecting iPhone with $(xcrun --find simctl)"
-  udid=$(/usr/bin/python3 scripts/select-ci-iphone.py)
+  udid=$(caffeinate -du /usr/bin/python3 scripts/select-ci-iphone.py)
 fi
 echo "Testing on $udid"
 common=(-project MuesliiOS.xcodeproj -scheme Muesli CODE_SIGNING_ALLOWED=NO)

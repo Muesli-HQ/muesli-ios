@@ -34,6 +34,15 @@ final class MuesliAppDelegate: NSObject, UIApplicationDelegate {
         }
         // Reconnect to a cleanup model download iOS kept running while the app was closed.
         _ = CleanupModelDownloader.shared
+        // Activate WatchConnectivity at process launch so background file/user-info
+        // deliveries stage durably before SwiftUI mounts DictationCoordinator.
+        #if DEBUG
+        if !ProcessInfo.processInfo.arguments.contains(MuesliAppConstants.uiTestingLaunchArgument) {
+            WatchSessionRuntime.shared.activate()
+        }
+        #else
+        WatchSessionRuntime.shared.activate()
+        #endif
         // Create/restore CKSyncEngine independently of SwiftUI view ownership so
         // automatic CloudKit push handling is available from process launch.
         let runtime = MuesliCKSyncRuntime.shared

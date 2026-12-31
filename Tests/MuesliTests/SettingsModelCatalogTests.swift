@@ -158,13 +158,14 @@ final class SettingsModelCatalogTests: XCTestCase {
                 "Meetings",
                 "Vocabulary",
                 "Models",
-                "AI Summaries",
                 "Sync & Privacy",
                 "Appearance",
                 "About",
             ]
         )
+        XCTAssertFalse(SettingsSection.allCases.map(\.title).contains("AI Summaries"))
         XCTAssertFalse(SettingsSection.allCases.map(\.title).contains("Status"))
+        XCTAssertTrue(SettingsSection.meetings.detail.localizedCaseInsensitiveContains("AI summaries"))
     }
 
     func testAboutListsEveryDirectThirdPartyRuntimeDependency() {
@@ -173,7 +174,7 @@ final class SettingsModelCatalogTests: XCTestCase {
             [
                 "fluidaudio", "whisperkit", "mlx-swift", "swift-transformers", "qwen35",
                 "parakeet-redux", "phonon-25", "nemotron-unified", "fluid-speech-pro", "bark-3-clean", "canary-1b-v2",
-                "cohere-transcribe-2",
+                "cohere-transcribe-2", "tinyasr", "silero-vad",
                 "telemetrydeck", "sqlite", "chime", "aalto-ite", "tatoeba",
             ]
         )

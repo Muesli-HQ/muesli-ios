@@ -63,12 +63,47 @@ final class VoiceNotePresentationPerformanceTests: XCTestCase {
 
         XCTAssertEqual(presentation.timeline(for: .all).count, 1)
         XCTAssertEqual(presentation.timeline(for: .thisIPhone).count, 1)
+        XCTAssertTrue(presentation.timeline(for: .thisAppleWatch).isEmpty)
         XCTAssertTrue(presentation.timeline(for: .fromMac).isEmpty)
         XCTAssertTrue(presentation.matches(history: [result], sessions: [session]))
         XCTAssertEqual(
             presentation.updated(history: [result], sessions: [session]).revision,
             presentation.revision
         )
+    }
+
+    func testHistoryPresentationSeparatesAppleWatchFilterFromIPhoneAndMac() {
+        let watchResult = Muesli.DictationResult(
+            requestID: UUID(),
+            text: "Recorded from wrist",
+            createdAt: Date(timeIntervalSinceReferenceDate: 300),
+            engineIdentifier: "parakeet",
+            source: "watch"
+        )
+        let remoteWatchSession = Muesli.RecordingSession(
+            kind: .quickDictation,
+            createdAt: Date(timeIntervalSinceReferenceDate: 250),
+            phase: .failed,
+            source: "watch-remote-iphone",
+            protectedAudioUntilTranscriptCompletes: true
+        )
+        let phoneResult = Muesli.DictationResult(
+            requestID: UUID(),
+            text: "Phone note",
+            createdAt: Date(timeIntervalSinceReferenceDate: 200),
+            engineIdentifier: "parakeet",
+            source: "ios"
+        )
+        let presentation = VoiceNoteHistoryPresentation(
+            revision: 1,
+            history: [watchResult, phoneResult],
+            sessions: [remoteWatchSession]
+        )
+
+        XCTAssertEqual(presentation.timeline(for: .all).count, 3)
+        XCTAssertEqual(presentation.timeline(for: .thisIPhone).count, 1)
+        XCTAssertEqual(presentation.timeline(for: .thisAppleWatch).count, 2)
+        XCTAssertTrue(presentation.timeline(for: .fromMac).isEmpty)
     }
 
     func testLargeHistoryRemoteInsertionPreservesEveryExistingRowIdentity() {

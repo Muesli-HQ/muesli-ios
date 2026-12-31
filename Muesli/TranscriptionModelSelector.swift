@@ -312,6 +312,11 @@ struct TranscriptionModelLogo: View {
                     .background(.white)
             } else if model.family == .phonon {
                 Image(systemName: "waveform").font(.title2)
+            } else if model.family == .tinyASR {
+                Image("TelegramLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .padding(2)
             } else if model.family == .cohere {
                 Image("CohereLogo")
                     .resizable()

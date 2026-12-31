@@ -70,8 +70,10 @@ Muesli for iOS is currently distributed to testers through TestFlight. Public Gi
 - Apple Developer account for device builds, keyboard extension signing, App Groups, and TestFlight uploads
 
 ```bash
-git clone https://github.com/Muesli-HQ/muesli-ios.git
+git clone --recurse-submodules https://github.com/Muesli-HQ/muesli-ios.git
 cd muesli-ios
+# If already cloned without --recurse-submodules:
+git submodule update --init --recursive
 
 brew install xcodegen
 xcodegen generate

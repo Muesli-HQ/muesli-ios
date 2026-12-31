@@ -113,4 +113,43 @@ final class HistorySearchTests: XCTestCase {
         XCTAssertTrue(hit.excerpt.contains("Café next month"))
         XCTAssertTrue(hit.excerpt.hasPrefix("…"))
     }
+
+    func testWatchVoiceNotesAndMeetingsRemainSearchableWithExpectedKinds() async throws {
+        let watchNoteSession = Muesli.RecordingSession(
+            requestID: UUID(),
+            kind: .quickDictation,
+            title: "Quick Dictation",
+            phase: .completed,
+            source: "watch"
+        )
+        let watchNoteResult = Muesli.DictationResult(
+            requestID: watchNoteSession.requestID!,
+            sessionID: watchNoteSession.id,
+            text: "Remember the quarterly wrist checklist",
+            engineIdentifier: "parakeet",
+            source: "watch"
+        )
+        let watchMeeting = Muesli.RecordingSession(
+            kind: .meeting,
+            title: "Wrist Sync",
+            phase: .completed,
+            source: "watch-remote-iphone"
+        )
+        let watchMeetingTranscript = Muesli.Transcript(
+            sessionID: watchMeeting.id,
+            text: "Reviewing the quarterly wrist roadmap",
+            engineIdentifier: "parakeet"
+        )
+
+        let input = HistorySearchInput(
+            query: "quarterly wrist",
+            history: [watchNoteResult],
+            sessions: [watchNoteSession, watchMeeting],
+            transcripts: [watchMeeting.id: watchMeetingTranscript]
+        )
+        let hits = try await input.matches()
+        XCTAssertEqual(hits.count, 2)
+        XCTAssertEqual(hits.first(where: { $0.id == .result(watchNoteResult.id) })?.kind, "Voice Note")
+        XCTAssertEqual(hits.first(where: { $0.id == .session(watchMeeting.id) })?.kind, "Meeting")
+    }
 }

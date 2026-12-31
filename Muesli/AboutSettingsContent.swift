@@ -301,6 +301,22 @@ struct OpenSourceLibrary: Identifiable, Equatable {
             url: URL(string: "https://huggingface.co/CohereLabs")!
         ),
         OpenSourceLibrary(
+            id: "tinyasr",
+            name: "tinyasr",
+            license: "Apache 2.0",
+            detail: "Lightweight quantized INT4 streaming and full-context speech recognition and language identification across 75 languages by Dmytro Karaush.",
+            icon: "bolt.horizontal",
+            url: URL(string: "https://github.com/dkaraush/tinyasr")!
+        ),
+        OpenSourceLibrary(
+            id: "silero-vad",
+            name: "Silero VAD",
+            license: "MIT",
+            detail: "On-device voice activity detection used by tinyasr.",
+            icon: "waveform.path.ecg",
+            url: URL(string: "https://github.com/snakers4/silero-vad")!
+        ),
+        OpenSourceLibrary(
             id: "telemetrydeck",
             name: "TelemetryDeck Swift SDK",
             license: "MIT",

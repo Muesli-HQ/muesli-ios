@@ -72,6 +72,9 @@ struct InsightsView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Where you dictate").font(MuesliTheme.title3())
                             LabeledContent("This \(DeviceKind.name)", value: data.iphoneWords.formatted() + " words")
+                            if data.watchWords > 0 {
+                                LabeledContent("Apple Watch", value: data.watchWords.formatted() + " words")
+                            }
                             LabeledContent("From Mac", value: data.macWords.formatted() + " words")
                         }
                     }

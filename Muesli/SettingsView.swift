@@ -38,6 +38,12 @@ struct SettingsView: View {
     @State private var modelRemovalErrorMessage: String?
     @State private var modelsTab: ModelsTab = .dictation
     @State private var shownModelVariants: [LocalTranscriptionModelFamily: LocalTranscriptionModel] = [:]
+    @State private var shownTinyASRPack: TinyASRPack?
+    @State private var isTinyASRPackPickerPresented = false
+    @State private var tinyASRPackPendingRemoval: TinyASRPack?
+    @State private var isTinyASRPackRemovalPresented = false
+    @State private var tinyASRPackBeingRemoved: TinyASRPack?
+    @State private var tinyASRLanguageOverrideRefresh = 0
     @State private var isActionButtonOnboardingPresented = false
     @AppStorage(
         InKeyboardDictationPreferences.liveTranscriptKey,
@@ -141,6 +147,30 @@ struct SettingsView: View {
             }
         } message: { model in
             Text(modelRemovalConfirmationMessage(for: model))
+        }
+        .alert(
+            tinyASRPackPendingRemoval.map { "Remove TinyASR (\($0.id))?" } ?? "Remove language pack?",
+            isPresented: $isTinyASRPackRemovalPresented,
+            presenting: tinyASRPackPendingRemoval
+        ) { pack in
+            Button("Remove Download", role: .destructive) {
+                removeTinyASRPack(pack)
+                tinyASRPackPendingRemoval = nil
+            }
+            Button("Cancel", role: .cancel) {
+                tinyASRPackPendingRemoval = nil
+            }
+        } message: { pack in
+            Text("This permanently removes the \(pack.title) TinyASR pack from this \(DeviceKind.name) and frees its local storage.")
+        }
+        .sheet(isPresented: $isTinyASRPackPickerPresented) {
+            TinyASRPackPickerSheet(
+                selectedPack: activeShownTinyASRPack,
+                activePack: coordinator.selectedTranscriptionModel == .tinyASR ? coordinator.selectedTinyASRPack : nil,
+                downloadedPacks: coordinator.downloadedTinyASRPacks
+            ) { pack in
+                shownTinyASRPack = pack
+            }
         }
     }
 
@@ -252,8 +282,6 @@ struct SettingsView: View {
             modelSettings
         case .syncPrivacy:
             syncPrivacySettings
-        case .aiSummaries:
-            aiSummarySettings
         }
     }
 
@@ -403,25 +431,29 @@ struct SettingsView: View {
     }
 
     private var meetingSettings: some View {
-        MuesliSurface {
-            VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
-                SettingsToggleRow(
-                    icon: "waveform.path.ecg.rectangle",
-                    title: "Save Meeting Audio",
-                    detail: "Keep the original meeting recording after delayed transcription finishes. Queued recordings are always kept until transcription completes.",
-                    isOn: $keepMeetingAudioRecordings
-                )
-                Divider().overlay(MuesliTheme.surfaceBorder)
-                SettingsToggleRow(
-                    icon: "person.2.wave.2",
-                    title: "Meeting Live Activities",
-                    detail: "Show active meeting recordings while Muesli is recording in the background.",
-                    isOn: $liveActivitiesForMeetings
-                )
-                Divider().overlay(MuesliTheme.surfaceBorder)
-                SettingsMeetingTemplatePicker(selection: $meetingTemplate)
+        VStack(alignment: .leading, spacing: MuesliTheme.spacing16) {
+            MuesliSurface {
+                VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
+                    SettingsToggleRow(
+                        icon: "waveform.path.ecg.rectangle",
+                        title: "Save Meeting Audio",
+                        detail: "Keep the original meeting recording after delayed transcription finishes. Queued recordings are always kept until transcription completes.",
+                        isOn: $keepMeetingAudioRecordings
+                    )
+                    Divider().overlay(MuesliTheme.surfaceBorder)
+                    SettingsToggleRow(
+                        icon: "person.2.wave.2",
+                        title: "Meeting Live Activities",
+                        detail: "Show active meeting recordings while Muesli is recording in the background.",
+                        isOn: $liveActivitiesForMeetings
+                    )
+                    Divider().overlay(MuesliTheme.surfaceBorder)
+                    SettingsMeetingTemplatePicker(selection: $meetingTemplate)
+                }
+                .padding(MuesliTheme.spacing16)
             }
-            .padding(MuesliTheme.spacing16)
+
+            aiSummarySettings
         }
     }
 
@@ -483,28 +515,199 @@ struct SettingsView: View {
 
     /// One card per model family, like the Mac. Families with several
     /// variants get a Variant menu, and the card describes the chosen one.
+    @ViewBuilder
     private func transcriptionModelCard(_ family: LocalTranscriptionModelFamily) -> some View {
-        let variants = family.models
-        let model = shownVariant(of: family)
-        let isSelected = model == coordinator.selectedTranscriptionModel
-        let isDownloaded = coordinator.downloadedTranscriptionModels.contains(model)
-        let isActive = isSelected && coordinator.modelPreparation.isReady
-        let badge: ModelCardBadge? =
-            isActive ? .active : (isDownloaded && model != .appleSpeech ? .downloaded : nil)
-        let hasVariants = variants.count > 1
+        if family == .tinyASR {
+            tinyASRModelCard
+        } else {
+            let variants = family.models
+            let model = shownVariant(of: family)
+            let isSelected = model == coordinator.selectedTranscriptionModel
+            let isDownloaded = coordinator.downloadedTranscriptionModels.contains(model)
+            let isActive = isSelected && coordinator.modelPreparation.isReady
+            let badge: ModelCardBadge? =
+                isActive ? .active : (isDownloaded && model != .appleSpeech ? .downloaded : nil)
+            let hasVariants = variants.count > 1
+            ModelCard(
+                title: hasVariants ? family.title : model.displayName,
+                size: hasVariants || model == .appleSpeech ? nil : model.estimatedSizeLabel,
+                description: model.detail,
+                languages: model.inputLanguages,
+                languagesNote: model == .appleSpeech ? "Languages are provided by iOS." : nil,
+                license: model.license,
+                badge: badge,
+                logo: { TranscriptionModelLogo(model: model, size: 40) },
+                variantPicker: hasVariants ? { variantPicker(family, variants: variants, shown: model) } : nil,
+                controls: { transcriptionModelControls(model, isSelected: isSelected, isDownloaded: isDownloaded) }
+            )
+            .accessibilityIdentifier("model.card.\(family.rawValue)")
+        }
+    }
+
+    private var activeShownTinyASRPack: TinyASRPack {
+        shownTinyASRPack ?? coordinator.selectedTinyASRPack
+    }
+
+    private var tinyASRModelCard: some View {
+        let pack = activeShownTinyASRPack
+        let isSelectedPack = coordinator.selectedTranscriptionModel == .tinyASR
+            && coordinator.selectedTinyASRPack.id == pack.id
+        let isDownloaded = coordinator.downloadedTinyASRPacks.contains(pack)
+        let isActive = isSelectedPack && coordinator.modelPreparation.isReady
+        let badge: ModelCardBadge? = isActive ? .active : (isDownloaded ? .downloaded : nil)
+        let downloadedCount = coordinator.downloadedTinyASRPacks.count
+        let footerDescription = downloadedCount > 1
+            ? "\(LocalTranscriptionModel.tinyASR.detail) \(downloadedCount) packs downloaded."
+            : LocalTranscriptionModel.tinyASR.detail
+
         return ModelCard(
-            title: hasVariants ? family.title : model.displayName,
-            size: hasVariants || model == .appleSpeech ? nil : model.estimatedSizeLabel,
-            description: model.detail,
-            languages: model.inputLanguages,
-            languagesNote: model == .appleSpeech ? "Languages are provided by iOS." : nil,
-            license: model.license,
+            title: "TinyASR",
+            size: pack.estimatedSizeLabel,
+            description: footerDescription,
+            languages: pack.languageNames,
+            license: LocalTranscriptionModel.tinyASR.license,
             badge: badge,
-            logo: { TranscriptionModelLogo(model: model, size: 40) },
-            variantPicker: hasVariants ? { variantPicker(family, variants: variants, shown: model) } : nil,
-            controls: { transcriptionModelControls(model, isSelected: isSelected, isDownloaded: isDownloaded) }
+            logo: { TranscriptionModelLogo(model: .tinyASR, size: 40) },
+            variantPicker: { tinyASRPackControls(for: pack) },
+            controls: { tinyASRCardControls(pack: pack, isSelectedPack: isSelectedPack, isDownloaded: isDownloaded) }
         )
-        .accessibilityIdentifier("model.card.\(family.rawValue)")
+        .accessibilityIdentifier("model.card.tinyASR")
+    }
+
+    private func tinyASRPackControls(for pack: TinyASRPack) -> AnyView {
+        let _ = tinyASRLanguageOverrideRefresh
+        let currentOverride = TinyASRPreferences.languageOverride(for: pack)
+        return AnyView(
+            VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
+                HStack(spacing: MuesliTheme.spacing8) {
+                    Text("Pack")
+                        .font(MuesliTheme.caption())
+                        .foregroundStyle(MuesliTheme.textSecondary)
+                    Button {
+                        isTinyASRPackPickerPresented = true
+                    } label: {
+                        HStack(spacing: MuesliTheme.spacing4) {
+                            Text(pack.title)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .font(MuesliTheme.captionMedium())
+                        .foregroundStyle(MuesliTheme.accent)
+                        .padding(.horizontal, MuesliTheme.spacing12)
+                        .frame(minHeight: 32)
+                        .background(MuesliTheme.accentSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("TinyASR language pack")
+                    .accessibilityValue(pack.title)
+                    .accessibilityIdentifier("model.variant.tinyASR")
+                }
+
+                if pack.languageCodes.count > 1 {
+                    HStack(spacing: MuesliTheme.spacing8) {
+                        Text("Language")
+                            .font(MuesliTheme.caption())
+                            .foregroundStyle(MuesliTheme.textSecondary)
+                        Menu {
+                            Button {
+                                coordinator.setTinyASRLanguageOverride(nil, for: pack)
+                                tinyASRLanguageOverrideRefresh &+= 1
+                            } label: {
+                                Label(
+                                    "Auto-detect (TinyLID)",
+                                    systemImage: currentOverride == nil ? "checkmark" : "wand.and.stars"
+                                )
+                            }
+                            Divider()
+                            ForEach(pack.languageCodes, id: \.self) { code in
+                                Button {
+                                    coordinator.setTinyASRLanguageOverride(code, for: pack)
+                                    tinyASRLanguageOverrideRefresh &+= 1
+                                } label: {
+                                    Label(
+                                        TinyASRLanguageCodeDisplay.label(for: code),
+                                        systemImage: currentOverride == code ? "checkmark" : "globe"
+                                    )
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: MuesliTheme.spacing4) {
+                                Text(currentOverride.map(TinyASRLanguageCodeDisplay.label(for:)) ?? "Auto-detect")
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .font(MuesliTheme.captionMedium())
+                            .foregroundStyle(MuesliTheme.textPrimary)
+                            .padding(.horizontal, MuesliTheme.spacing12)
+                            .frame(minHeight: 30)
+                            .background(MuesliTheme.surfacePrimary)
+                            .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerSmall, style: .continuous))
+                        }
+                        .menuOrder(.fixed)
+                        .accessibilityLabel("TinyASR recognition language")
+                        .accessibilityIdentifier("model.language.tinyASR")
+                    }
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func tinyASRCardControls(
+        pack: TinyASRPack,
+        isSelectedPack: Bool,
+        isDownloaded: Bool
+    ) -> some View {
+        if isSelectedPack {
+            ModelReadinessView(
+                state: coordinator.modelPreparation,
+                modelName: "TinyASR (\(pack.id))",
+                retry: coordinator.prepareModel
+            )
+        }
+        let needsDownload = isSelectedPack && !isDownloaded && coordinator.modelPreparation.phase == .idle
+        if needsDownload {
+            ModelCardButton(title: "Download", systemImage: "arrow.down.circle") {
+                coordinator.selectTinyASRPack(pack, activateModel: true)
+            }
+            .disabled(!coordinator.canSwitchTinyASRPack)
+            .accessibilityIdentifier("model.download.tinyasr")
+        }
+        if !isSelectedPack || isDownloaded {
+            HStack(spacing: MuesliTheme.spacing8) {
+                if !isSelectedPack {
+                    ModelCardButton(
+                        title: isDownloaded ? "Set Active" : "Download",
+                        systemImage: isDownloaded ? nil : "arrow.down.circle"
+                    ) {
+                        withAnimation(.snappy(duration: 0.18)) {
+                            coordinator.selectTinyASRPack(pack, activateModel: true)
+                        }
+                    }
+                    .disabled(!coordinator.canSwitchTinyASRPack)
+                    .accessibilityIdentifier("model.select.tinyasr")
+                }
+                if isDownloaded {
+                    if tinyASRPackBeingRemoved == pack {
+                        ProgressView()
+                            .tint(MuesliTheme.destructive)
+                            .frame(width: 44, height: 44)
+                            .accessibilityLabel("Removing TinyASR \(pack.title)")
+                    } else {
+                        ModelCardDeleteButton(modelName: "TinyASR (\(pack.title))") {
+                            modelRemovalErrorMessage = nil
+                            tinyASRPackPendingRemoval = pack
+                            isTinyASRPackRemovalPresented = true
+                        }
+                        .disabled(!coordinator.canRemoveTinyASRPack(pack))
+                        .accessibilityIdentifier("model.remove.tinyasr")
+                    }
+                }
+            }
+        }
     }
 
     private func variantPicker(
@@ -592,6 +795,7 @@ struct SettingsView: View {
                             coordinator.selectTranscriptionModel(model)
                         }
                     }
+                    .disabled(!coordinator.canSwitchTranscriptionModel)
                     .accessibilityIdentifier("model.select.\(model.rawValue)")
                 }
                 if canDelete {
@@ -637,6 +841,19 @@ struct SettingsView: View {
                 modelRemovalErrorMessage = error.localizedDescription
             }
             modelBeingRemoved = nil
+        }
+    }
+
+    private func removeTinyASRPack(_ pack: TinyASRPack) {
+        tinyASRPackBeingRemoved = pack
+        modelRemovalErrorMessage = nil
+        Task {
+            do {
+                try await coordinator.removeTinyASRPack(pack)
+            } catch {
+                modelRemovalErrorMessage = error.localizedDescription
+            }
+            tinyASRPackBeingRemoved = nil
         }
     }
 
@@ -877,7 +1094,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case meetings
     case dictionary
     case models
-    case aiSummaries
     case syncPrivacy
     case appearance
     case about
@@ -896,8 +1112,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
             "Vocabulary"
         case .models:
             "Models"
-        case .aiSummaries:
-            "AI Summaries"
         case .syncPrivacy:
             "Sync & Privacy"
         case .appearance:
@@ -914,13 +1128,11 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .voiceNotes:
             "Voice notes recorded in Muesli."
         case .meetings:
-            "Recording, audio retention, live activities, and note templates."
+            "Recording, audio retention, live activities, templates, and AI summaries."
         case .dictionary:
             "Filler word removal, custom phrases, names, and acronyms."
         case .models:
             "Transcription and cleanup models."
-        case .aiSummaries:
-            "Meeting summary providers, auth, and model selection."
         case .syncPrivacy:
             "Private iCloud sync between this \(DeviceKind.name) and your Mac."
         case .appearance:
@@ -942,8 +1154,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
             "character.book.closed"
         case .models:
             "cpu"
-        case .aiSummaries:
-            "sparkles"
         case .syncPrivacy:
             "icloud"
         case .appearance:

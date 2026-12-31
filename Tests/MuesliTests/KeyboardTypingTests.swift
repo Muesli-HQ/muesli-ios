@@ -311,11 +311,23 @@ final class KeyboardTypingTests: XCTestCase {
         ), ["en_GB", "en_US"])
     }
 
+    private func assertTouchOddsEqual(
+        _ actual: [Character: Double], _ expected: [Character: Double],
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        XCTAssertEqual(actual.keys, expected.keys, file: file, line: line)
+        // Recomputing probability sums can change the last bits of the log odds.
+        for (letter, score) in expected {
+            let value = try XCTUnwrap(actual[letter], file: file, line: line)
+            XCTAssertEqual(value, score, accuracy: 1e-12, "Touch odds for \(letter)", file: file, line: line)
+        }
+    }
+
     func testCurlyQuoteMatchesStraightQuoteTouchOdds() throws {
         let engine = try engine()
         let odds = engine.output(before: "don'", autocorrects: true).odds
         XCTAssertNotNil(odds["t"])
-        XCTAssertEqual(engine.output(before: "don’", autocorrects: true).odds, odds)
+        try assertTouchOddsEqual(engine.output(before: "don’", autocorrects: true).odds, odds)
     }
 
     func testPunctuationCorrectsToo() {
@@ -607,7 +619,7 @@ final class KeyboardTypingTests: XCTestCase {
         XCTAssertNil(output.correction)
         XCTAssertTrue(output.suggestions.contains { $0.kind == .word && $0.text == "for" })
         XCTAssertEqual(output.suggestions[1].text, "foes")
-        XCTAssertEqual(output.odds, typing.engine.output(before: field.before, autocorrects: false).odds)
+        try assertTouchOddsEqual(output.odds, typing.engine.output(before: field.before, autocorrects: false).odds)
         typing.space()
         XCTAssertEqual(field.before, "waiting foe ")
     }
@@ -718,7 +730,10 @@ final class KeyboardTypingTests: XCTestCase {
         let enhanced = typing.engine.output(before: before, autocorrects: true)
         XCTAssertTrue(enhanced.suggestions.contains { $0.text.lowercased() == "computer" })
         typing.clearPredictions()
-        XCTAssertEqual(typing.engine.output(before: before, autocorrects: true), fallback)
+        let cleared = typing.engine.output(before: before, autocorrects: true)
+        XCTAssertEqual(cleared.suggestions, fallback.suggestions)
+        XCTAssertEqual(cleared.correction, fallback.correction)
+        try assertTouchOddsEqual(cleared.odds, fallback.odds)
     }
 
     func testBundledChimeCanScoreOfflineAndRejectsDamagedWeights() async throws {

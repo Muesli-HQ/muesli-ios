@@ -3,6 +3,10 @@ import Darwin
 import Dispatch
 import Foundation
 
+private struct UncheckedSendableRawPointer: @unchecked Sendable {
+    let rawValue: UnsafeMutableRawPointer?
+}
+
 private func tinyASRGCDParallelFor(
     _ user: UnsafeMutableRawPointer?,
     _ count: Int,
@@ -10,8 +14,9 @@ private func tinyASRGCDParallelFor(
     _ ctx: UnsafeMutableRawPointer?
 ) {
     guard let task, count > 0 else { return }
+    let boxedContext = UncheckedSendableRawPointer(rawValue: ctx)
     DispatchQueue.concurrentPerform(iterations: count) { index in
-        task(ctx, index)
+        task(boxedContext.rawValue, index)
     }
 }
 

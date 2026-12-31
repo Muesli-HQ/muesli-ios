@@ -3,6 +3,7 @@ import Foundation
 @preconcurrency import FluidAudio
 import Observation
 import UIKit
+import WatchShared
 
 struct NotepadBurstCompletion: Equatable, Identifiable {
     let id: UUID
@@ -10,7 +11,7 @@ struct NotepadBurstCompletion: Equatable, Identifiable {
     let text: String
 }
 
-private struct PendingNotepadTranscription: Sendable {
+struct PendingNotepadTranscription: Sendable {
     let id: UUID
     let sessionID: UUID
     let model: LocalTranscriptionModel
@@ -26,7 +27,7 @@ private enum ActionButtonCaptureFailure: LocalizedError {
     }
 }
 
-private enum RecordingStartOutcome: Sendable, Equatable {
+enum RecordingStartOutcome: Sendable, Equatable {
     case started
     case failed(String)
 }
@@ -34,16 +35,17 @@ private enum RecordingStartOutcome: Sendable, Equatable {
 @MainActor
 @Observable
 final class DictationCoordinator {
-    private var recordingStartupInProgress = false
+    var recordingStartupInProgress = false
     private static let onboardingCompletedKey = "muesli.onboarding.completed"
     private static let userNameKey = "muesli.onboarding.userName"
     private static let useCaseKey = "muesli.onboarding.useCase"
     private static let offlineTranscriptionNoProgressTimeout: TimeInterval = 90
 
-    private let store: SharedStore
+    let store: SharedStore
     private let eventBus: any CrossProcessEventStreaming
+    let watchRuntime: WatchSessionRuntime
     private let voiceNoteCheckpointStore: VoiceNoteCheckpointStore
-    private let engine = FluidAudioTranscriptionEngine()
+    let engine = FluidAudioTranscriptionEngine()
     private let recorder = AudioRecorder()
     private var meetingRecorder: StreamingMeetingRecorder?
     private var realtimeDictationRecorder: StreamingMeetingRecorder?
@@ -92,7 +94,7 @@ final class DictationCoordinator {
     private var persistentKeyboardSessionRequestIDs = Set<UUID>()
     @ObservationIgnored private var pipelinedNotepadSessionIDs = Set<UUID>()
     @ObservationIgnored private var notepadTranscriptionTasks = [UUID: Task<Void, Never>]()
-    @ObservationIgnored private var pendingNotepadTranscriptions = [UUID: PendingNotepadTranscription]()
+    @ObservationIgnored var pendingNotepadTranscriptions = [UUID: PendingNotepadTranscription]()
     @ObservationIgnored private var notepadTranscriptionTail: Task<Void, Never>?
     @ObservationIgnored private var notepadTranscriptionTailID: UUID?
     @ObservationIgnored private var cancelledNotepadTranscriptionSessionIDs = Set<UUID>()
@@ -110,22 +112,54 @@ final class DictationCoordinator {
     private var meetingChunkTasks: [Task<MeetingChunkTranscription?, Never>] = []
     private var meetingChunkTranscriptions: [MeetingChunkTranscription] = []
     private var meetingChunksDirectory: URL?
-    private var meetingLifecycleState = MeetingLifecycleState()
-    private var meetingLifecycleRunner: MeetingLifecycleRunner?
-    private var voiceNoteLifecycleState = VoiceNoteLifecycleState()
-    private var voiceNoteLifecycleRunner: VoiceNoteLifecycleRunner?
+    var meetingLifecycleState = MeetingLifecycleState()
+    var meetingLifecycleRunner: MeetingLifecycleRunner?
+    var voiceNoteLifecycleState = VoiceNoteLifecycleState()
+    var voiceNoteLifecycleRunner: VoiceNoteLifecycleRunner?
     private let meetingVadQueue = DispatchQueue(label: "com.phequals7.muesli.meeting-vad")
     private var transcriptionBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var watchModelPrepareBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     nonisolated(unsafe) private var audioRouteObserver: NSObjectProtocol?
     nonisolated(unsafe) private var audioInterruptionObserver: NSObjectProtocol?
     nonisolated(unsafe) private var mediaServicesResetObserver: NSObjectProtocol?
 
-    private var activeRequest: DictationRequest?
-    private var activeSession: RecordingSession?
-    private var keyboardSessionState = KeyboardSessionState()
+    var activeRequest: DictationRequest?
+    var activeSession: RecordingSession?
+    var keyboardSessionState = KeyboardSessionState()
     private var keyboardMicSession: KeyboardMicSession { keyboardSessionState.micSession }
     private let keyboardMicActivity = KeyboardMicActivityController()
     var isKeyboardMicOn: Bool { keyboardMicSession.id != nil && isKeyboardSessionArmed && keyboardSessionKeeper.isRunning }
+
+    var watchImportQueue: [UUID] = []
+    var activeWatchImportCaptureID: UUID?
+    @ObservationIgnored var activeWatchImportUsesEngine = false
+    @ObservationIgnored var activeWatchImportTask: Task<Void, Never>?
+    @ObservationIgnored var activeRemoteWatchCaptureID: UUID?
+    @ObservationIgnored var activeRemoteWatchKind: WatchCaptureKind?
+    @ObservationIgnored var lastPublishedWatchAvailability: WatchPhoneAvailability?
+    @ObservationIgnored var hasSyncedInitialWatchHistory = false
+    @ObservationIgnored var watchSegmentTranscriberOverride: (@Sendable (_ audioURL: URL) async throws -> DetailedTranscriptionResult)?
+    @ObservationIgnored var watchDiarizerOverride: (@Sendable (_ audioURL: URL) async throws -> [SpeakerDiarizationSegment])?
+    @ObservationIgnored var watchReadinessOverride: (@MainActor () -> WatchPhoneAvailability)?
+    @ObservationIgnored var watchApplicationStateProvider: @MainActor () -> UIApplication.State = {
+        UIApplication.shared.applicationState
+    }
+
+    var resummarizingMeetingIDs: Set<UUID> = []
+    var retranscribingSessionIDs: Set<UUID> = []
+    var reprocessErrorBySessionID: [UUID: String] = [:]
+    @ObservationIgnored var resummarizeTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var retranscriptionTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var meetingSummarizerOverride: (
+        @Sendable (
+            _ transcript: String,
+            _ meetingTitle: String,
+            _ manualNotes: String?,
+            _ configuration: MeetingSummaryConfiguration
+        ) async throws -> MeetingSummaryResult
+    )?
+    @ObservationIgnored var retranscriptionOverride: (@Sendable (_ audioURL: URL) async throws -> DetailedTranscriptionResult)?
+    @ObservationIgnored var retranscriptionDiarizerOverride: (@Sendable (_ audioURL: URL) async throws -> [SpeakerDiarizationSegment])?
 
     var isKeyboardHandoffActive: Bool { keyboardSessionState.isKeyboardHandoffActive }
     var isKeyboardSessionArmed: Bool { keyboardSessionState.isArmed }
@@ -136,7 +170,7 @@ final class DictationCoordinator {
         #endif
         return hasCompletedOnboarding && !isSelectedModelDownloadSuppressed
     }
-    private var isKeyboardHotMicEngineReady: Bool {
+    var isKeyboardHotMicEngineReady: Bool {
         isKeyboardSessionArmed && keyboardSessionKeeper.canAcceptStartCommand
     }
     private var canStartKeyboardRequestsInBackground: Bool {
@@ -250,6 +284,10 @@ final class DictationCoordinator {
         return !modelPreparation.isPreparing && !isModelPrewarmInProgress
     }
 
+    var hasPendingNotepadTranscriptions: Bool {
+        !pendingNotepadTranscriptions.isEmpty
+    }
+
     /// Nothing is recording or transcribing, so a model that isn't active
     /// can be deleted.
     var canRemoveInactiveModels: Bool {
@@ -261,9 +299,11 @@ final class DictationCoordinator {
             && !keyboardSessionState.isWorkflowActive
             && pendingNotepadTranscriptions.isEmpty
             && activeRequest == nil
+            && activeWatchImportCaptureID == nil
+            && retranscribingSessionIDs.isEmpty
             && statusText != "Transcribing"
     }
-    private var isSelectedModelDownloadSuppressed: Bool {
+    var isSelectedModelDownloadSuppressed: Bool {
         MuesliPreferences.manuallyRemovedTranscriptionModel == selectedTranscriptionModel
             && !selectedTranscriptionModel.isDownloaded
     }
@@ -328,6 +368,8 @@ final class DictationCoordinator {
         requestKeyboardModelSync()
         playOnboardingModelReadyCueIfNeeded(for: model)
         AppTelemetry.signal("model_prepare_completed", parameters: ["engine": model.engineIdentifier])
+        publishWatchAvailabilityIfChanged()
+        drainWatchImportQueueIfIdle()
     }
 
     /// Available in every configuration; the launch-argument check itself
@@ -438,7 +480,8 @@ final class DictationCoordinator {
 
     init(
         store: SharedStore? = nil,
-        eventBus: any CrossProcessEventStreaming = DarwinCrossProcessEventBus.shared
+        eventBus: any CrossProcessEventStreaming = DarwinCrossProcessEventBus.shared,
+        watchRuntime: WatchSessionRuntime? = nil
     ) {
         MuesliPreferences.migrateKeyboardSessionPreference()
         var fixtureStore = store
@@ -457,6 +500,9 @@ final class DictationCoordinator {
         let store = fixtureStore ?? SharedStore(eventPoster: eventBus)
         self.store = store
         self.eventBus = eventBus
+        self.watchRuntime = watchRuntime ?? (fixtureStore == nil
+            ? WatchSessionRuntime.shared
+            : WatchSessionRuntime(store: store, usesLiveWCSession: false))
         voiceNoteCheckpointStore = VoiceNoteCheckpointStore(store: store)
         ModelBackgroundDownloadService.shared.delegate = self
 
@@ -579,6 +625,7 @@ final class DictationCoordinator {
         if !isConfiguringForUITesting {
             refreshHistory()
             recoverLongVoiceNotesIfNeeded()
+            attachWatchRuntime()
         }
         startupLiveActivityCleanupTask = Task {
             await liveActivityController.endAllActivities(
@@ -623,6 +670,7 @@ final class DictationCoordinator {
     private func transitionKeyboardSession(_ event: KeyboardSessionEvent) {
         keyboardSessionState = KeyboardSessionReducer.reduce(keyboardSessionState, event: event)
         publishKeyboardModelCatalog()
+        publishWatchAvailabilityIfChanged()
     }
 
     @discardableResult
@@ -632,6 +680,7 @@ final class DictationCoordinator {
         meetingLifecycleState = transition.state
         if transition.accepted {
             publishKeyboardModelCatalog()
+            publishWatchAvailabilityIfChanged()
         }
         if !transition.accepted {
             AppTelemetry.failure(
@@ -654,6 +703,7 @@ final class DictationCoordinator {
         voiceNoteLifecycleState = transition.state
         if transition.accepted {
             publishKeyboardModelCatalog()
+            publishWatchAvailabilityIfChanged()
         }
         if !transition.accepted {
             AppTelemetry.failure(
@@ -742,6 +792,12 @@ final class DictationCoordinator {
         longVoiceNoteCheckpointCount = 0
         longVoiceNoteAudioIsSecured = false
         longVoiceNoteDurabilityError = nil
+        if activeRemoteWatchCaptureID == sessionID {
+            activeRemoteWatchCaptureID = nil
+            activeRemoteWatchKind = nil
+        }
+        publishWatchAvailabilityIfChanged()
+        drainWatchImportQueueIfIdle()
     }
 
     private var voiceNoteRequestOwnership: VoiceNoteRequestOwnership {
@@ -854,11 +910,20 @@ final class DictationCoordinator {
         }
         switch VoiceNoteFailureLifecycleDisposition.resolve(for: session) {
         case .retryable:
+            if activeRemoteWatchCaptureID == session.id {
+                activeRemoteWatchCaptureID = nil
+                activeRemoteWatchKind = nil
+            }
             if case .failedRetryable(let activeID) = voiceNoteLifecycleState.phase,
                activeID == session.id {
+                publishWatchAvailabilityIfChanged(force: true)
                 return
             }
-            guard transitionVoiceNoteLifecycle(.transcriptionFailed(session.id)) else { return }
+            guard transitionVoiceNoteLifecycle(.transcriptionFailed(session.id)) else {
+                publishWatchAvailabilityIfChanged(force: true)
+                return
+            }
+            publishWatchAvailabilityIfChanged(force: true)
         case .finished:
             finishVoiceNoteLifecycle(sessionID: session.id)
         }
@@ -1387,7 +1452,13 @@ final class DictationCoordinator {
         if activeSession?.kind == .meeting, activeSession?.id == sessionID {
             activeSession = nil
         }
+        if activeRemoteWatchCaptureID == sessionID {
+            activeRemoteWatchCaptureID = nil
+            activeRemoteWatchKind = nil
+        }
         resumeKeyboardSessionKeeperIfNeeded()
+        publishWatchAvailabilityIfChanged()
+        drainWatchImportQueueIfIdle()
         return true
     }
 
@@ -2612,12 +2683,17 @@ final class DictationCoordinator {
         }
     }
 
-    private func finishPipelinedNotepadTranscription(jobID: UUID) {
+    func finishPipelinedNotepadTranscription(jobID: UUID) {
         notepadTranscriptionTasks.removeValue(forKey: jobID)
         pendingNotepadTranscriptions.removeValue(forKey: jobID)
         if notepadTranscriptionTailID == jobID {
             notepadTranscriptionTail = nil
             notepadTranscriptionTailID = nil
+        }
+        if pendingNotepadTranscriptions.isEmpty {
+            publishKeyboardModelCatalog()
+            publishWatchAvailabilityIfChanged()
+            drainWatchImportQueueIfIdle()
         }
     }
 
@@ -2637,6 +2713,11 @@ final class DictationCoordinator {
         }
         notepadBurstCompletions.removeAll { $0.sessionID == sessionID }
         pipelinedNotepadSessionIDs.remove(sessionID)
+        if !matchingJobs.isEmpty && pendingNotepadTranscriptions.isEmpty {
+            publishKeyboardModelCatalog()
+            publishWatchAvailabilityIfChanged()
+            drainWatchImportQueueIfIdle()
+        }
     }
 
     var canStopVoiceNoteTranscription: Bool {
@@ -2926,6 +3007,9 @@ final class DictationCoordinator {
                 stopOrphanedMeetingCapture()
             }
             for session in persistedSessions where session.kind == .meeting {
+                if session.id == activeWatchImportCaptureID {
+                    continue
+                }
                 switch session.phase {
                 case .recording, .transcribing:
                     recoverPersistedMeeting(session, reason: "orphaned_\(session.phase.rawValue)")
@@ -3036,7 +3120,7 @@ final class DictationCoordinator {
         }
     }
 
-    private func cacheTranscript(_ transcript: Transcript) {
+    func cacheTranscript(_ transcript: Transcript) {
         transcriptCache[transcript.sessionID] = transcript
     }
 
@@ -3044,14 +3128,14 @@ final class DictationCoordinator {
         transcriptCache.removeValue(forKey: sessionID)
     }
 
-    private func postProcessTranscript(_ text: String) -> String {
+    func postProcessTranscript(_ text: String) -> String {
         TranscriptPostProcessor(store: store).process(text)
     }
 
     /// Cleans a finished voice note with the cleanup model when the user turned
     /// it on. Keyboard dictation isn't cleaned. Any failure, rejection or
     /// timeout keeps `text` unchanged.
-    private func cleanUpTranscript(_ text: String, fromKeyboard: Bool) async -> String {
+    func cleanUpTranscript(_ text: String, fromKeyboard: Bool) async -> String {
         guard !fromKeyboard, TranscriptCleanupPreferences.isEnabled(), CleanupModelStore.shared.isReady else { return text }
         statusText = "Cleaning up"
         guard let cleaned = await TranscriptCleaner.clean(text, source: "voice_note") else { return text }
@@ -3087,6 +3171,8 @@ final class DictationCoordinator {
         if pendingNotepadTranscriptions.values.contains(where: { $0.sessionID == sessionID }) {
             return true
         }
+        if isWatchImportActive(sessionID) { return true }
+        if retranscribingSessionIDs.contains(sessionID) { return true }
         return voiceNoteLifecycleState.activeSessionID == sessionID
             && voiceNoteLifecycleState.isWorkActive
     }
@@ -3144,6 +3230,7 @@ final class DictationCoordinator {
 
         // Last: the row is what the timeline is built from, so it is removed
         // only once everything derived from it is gone.
+        purgeWatchImportArtifacts(for: session.id)
         try store.deleteRecordingSession(id: session.id)
         recordingSessions.removeAll { $0.id == session.id }
     }
@@ -3210,6 +3297,13 @@ final class DictationCoordinator {
     }
 
     func deleteDictation(_ result: DictationResult) async {
+        if let session = recordingSession(for: result),
+           retranscribingSessionIDs.contains(session.id)
+        {
+            clipboardStatusText = "Audio is in use"
+            clearClipboardStatusSoon()
+            return
+        }
         do {
             // The result is what history renders, so it goes first. If it
             // fails, nothing has been destroyed and the note is still whole and
@@ -3517,18 +3611,33 @@ final class DictationCoordinator {
     var canRetrySavedVoiceNote: Bool {
         isTranscriptionModelReady && !isRecording && !hasMeetingRecordingInProgress
             && !voiceNoteLifecycleState.isWorkActive
+            && activeWatchImportCaptureID == nil
+            && retranscribingSessionIDs.isEmpty
             && statusText != "Transcribing" && !isRemovingTranscriptionModel
     }
 
     func recoverVoiceNoteFromDashboard(_ session: RecordingSession) {
         if session.isLongForm {
             openLongVoiceNote(session)
+        } else if session.syncOrigin == .thisAppleWatch,
+                  canRetryFailedWatchImport(captureID: session.id),
+                  (!session.canRetryVoiceNoteTranscription || audioFileURL(for: session) == nil)
+        {
+            retryFailedWatchImport(captureID: session.id)
         } else {
             retryVoiceNoteTranscription(sessionID: session.id)
         }
     }
 
     func retryVoiceNoteTranscription(sessionID: UUID) {
+        if let session = try? store.activeRecordingSession(id: sessionID),
+           session.syncOrigin == .thisAppleWatch,
+           canRetryFailedWatchImport(captureID: sessionID),
+           (!session.canRetryVoiceNoteTranscription || audioFileURL(for: session) == nil)
+        {
+            retryFailedWatchImport(captureID: sessionID)
+            return
+        }
         transcribeSavedVoiceNote(sessionID: sessionID, isInitialImport: false)
     }
 
@@ -3658,6 +3767,7 @@ final class DictationCoordinator {
                     source: session.source
                 )
                 try store.saveResult(result)
+                notifyWatchOfSessionTerminalState(session: session, text: text)
                 scheduleICloudSyncAfterLocalChange(reason: "long_voice_note_recovered")
                 activeSession = nil
                 statusText = "Ready"
@@ -3679,6 +3789,8 @@ final class DictationCoordinator {
                 )
                 activeSession = nil
                 statusText = session.errorMessage ?? "Transcription interrupted"
+                publishWatchAvailabilityIfChanged(force: true)
+                drainWatchImportQueueIfIdle()
                 refreshHistory()
             } catch {
                 guard isCurrentVoiceNoteLifecycle(
@@ -3697,6 +3809,8 @@ final class DictationCoordinator {
                 )
                 activeSession = nil
                 statusText = session.errorMessage ?? "Transcription failed"
+                publishWatchAvailabilityIfChanged(force: true)
+                drainWatchImportQueueIfIdle()
                 refreshHistory()
                 AppTelemetry.failure(
                     "long_voice_note_transcription_failed",
@@ -3715,7 +3829,10 @@ final class DictationCoordinator {
     @discardableResult
     func deleteMeeting(_ session: RecordingSession) -> Bool {
         guard !meetingLifecycleState.owns(sessionID: session.id),
-              activeSession?.id != session.id
+              activeSession?.id != session.id,
+              activeWatchImportCaptureID != session.id,
+              !retranscribingSessionIDs.contains(session.id),
+              !resummarizingMeetingIDs.contains(session.id)
         else {
             clipboardStatusText = "Stop or discard the active meeting first"
             clearClipboardStatusSoon()
@@ -3725,6 +3842,7 @@ final class DictationCoordinator {
             if let audioFileName = session.audioFileName {
                 try? store.deleteAudioFile(fileName: audioFileName)
             }
+            purgeWatchImportArtifacts(for: session.id)
             try store.deleteTranscript(for: session.id)
             removeCachedTranscript(for: session.id)
             try store.deleteRecordingSession(id: session.id)
@@ -3744,7 +3862,8 @@ final class DictationCoordinator {
     @discardableResult
     func deleteMeetingAudio(for session: RecordingSession) -> Bool {
         guard !meetingLifecycleState.owns(sessionID: session.id),
-              activeSession?.id != session.id
+              activeSession?.id != session.id,
+              !retranscribingSessionIDs.contains(session.id)
         else {
             clipboardStatusText = "Stop the active meeting before deleting its audio"
             clearClipboardStatusSoon()
@@ -4078,7 +4197,7 @@ final class DictationCoordinator {
         scheduleICloudSyncAfterLocalChange(reason: "vocabulary_edit")
     }
 
-    private func scheduleICloudSyncAfterLocalChange(reason: String) {
+    func scheduleICloudSyncAfterLocalChange(reason: String) {
         guard MuesliPreferences.iCloudSyncEnabled else { return }
         requestICloudTextSync(intent: .send, reason: reason)
     }
@@ -4302,7 +4421,16 @@ final class DictationCoordinator {
         prepareSelectedModel(reason: "retry")
     }
 
+    var canSwitchTranscriptionModel: Bool {
+        canRemoveInactiveModels
+            && !isImportingAudio
+            && !recordingStartupInProgress
+    }
+
     func selectTranscriptionModel(_ model: LocalTranscriptionModel) {
+        if selectedTranscriptionModel != model {
+            guard canSwitchTranscriptionModel else { return }
+        }
         UserDefaults.standard.removeObject(
             forKey: MuesliPreferences.manuallyRemovedTranscriptionModelKey
         )
@@ -4414,20 +4542,22 @@ final class DictationCoordinator {
 
     private var isAdoptingKeyboardModelPick = false
 
-    private var canSelectTranscriptionModelsFromKeyboard: Bool {
+    var canSelectTranscriptionModelsFromKeyboard: Bool {
         !isRecording
             && !hasMeetingRecordingInProgress
             && !isMeetingTranscribing
             && !voiceNoteLifecycleState.isWorkActive
             && !keyboardSessionState.isWorkflowActive
             && activeRequest == nil
+            && activeWatchImportCaptureID == nil
+            && retranscribingSessionIDs.isEmpty
             && statusText != "Transcribing"
             && !isRemovingTranscriptionModel
     }
 
-    private func publishKeyboardModelCatalog() {
+    func publishKeyboardModelCatalog() {
         if !isAdoptingKeyboardModelPick,
-           canSelectTranscriptionModelsFromKeyboard,
+           canSwitchTranscriptionModel,
            (try? store.keyboardModelSelectionRequest()) != nil {
             // A keyboard pick waited for the app to become idle.
             processPendingKeyboardModelSelection()
@@ -4442,19 +4572,19 @@ final class DictationCoordinator {
         let catalog = KeyboardTranscriptionModelCatalog(
             selectedRawValue: pendingPick?.rawValue ?? selectedTranscriptionModel.rawValue,
             models: LocalTranscriptionModel.availableModels.map(\.keyboardCatalogOption),
-            canSelectModels: canSelectTranscriptionModelsFromKeyboard
+            canSelectModels: canSwitchTranscriptionModel
         )
         try? store.saveKeyboardModelCatalog(catalog)
     }
 
     /// The keyboard switches models itself (it dictates without the app), so
     /// its pick is the user's current choice: adopt it whenever the app next
-    /// runs, however old. While the app is busy recording or transcribing,
-    /// the request waits rather than being dropped.
-    private func processPendingKeyboardModelSelection() {
+    /// runs, however old. While the app is busy recording, importing, or
+    /// transcribing, the request waits rather than being dropped.
+    func processPendingKeyboardModelSelection() {
         guard !isAdoptingKeyboardModelPick,
               let request = try? store.keyboardModelSelectionRequest(),
-              canSelectTranscriptionModelsFromKeyboard else { return }
+              canSwitchTranscriptionModel else { return }
         // Publishing below must not adopt again: if clearing fails, the same
         // request would be found and adopted in an endless loop.
         isAdoptingKeyboardModelPick = true
@@ -4547,7 +4677,7 @@ final class DictationCoordinator {
         prepareSelectedModel(reason: "selection")
     }
 
-    private func prepareSelectedModel(reason: String) {
+    func prepareSelectedModel(reason: String) {
         guard !isRemovingTranscriptionModel else { return }
         guard !modelPreparation.isPreparing, !modelPreparation.isReady else { return }
 
@@ -4581,7 +4711,11 @@ final class DictationCoordinator {
         )
 
         let coordinator = self
-        modelPreparationTask = Task { [engine, model] in
+        let watchPrepareBgTaskID: UIBackgroundTaskIdentifier =
+            (reason == "watch_import" || !isAppForegroundActiveForWatchImport)
+            ? beginWatchModelPrepareBackgroundTask()
+            : .invalid
+        modelPreparationTask = Task { [engine, model, watchPrepareBgTaskID] in
             do {
                 await engine.selectModel(model)
                 let didStartBackgroundDownload = try await ModelBackgroundDownloadService.shared.startDownload(for: model)
@@ -4590,6 +4724,7 @@ final class DictationCoordinator {
                         if coordinator.selectedTranscriptionModel == model {
                             coordinator.modelPreparationTask = nil
                         }
+                        coordinator.endWatchModelPrepareBackgroundTask(matching: watchPrepareBgTaskID)
                     }
                     return
                 }
@@ -4601,15 +4736,20 @@ final class DictationCoordinator {
 
                 await MainActor.run {
                     coordinator.finishModelPreparation(for: model)
+                    coordinator.endWatchModelPrepareBackgroundTask(matching: watchPrepareBgTaskID)
                 }
             } catch is CancellationError {
                 await MainActor.run {
                     if coordinator.selectedTranscriptionModel == model {
                         coordinator.modelPreparationTask = nil
                     }
+                    coordinator.endWatchModelPrepareBackgroundTask(matching: watchPrepareBgTaskID)
                 }
             } catch {
                 await MainActor.run {
+                    defer {
+                        coordinator.endWatchModelPrepareBackgroundTask(matching: watchPrepareBgTaskID)
+                    }
                     guard coordinator.selectedTranscriptionModel == model else { return }
                     coordinator.modelPreparationTask = nil
                     coordinator.modelPreparation = ModelPreparationState.failed(error)
@@ -4674,6 +4814,8 @@ final class DictationCoordinator {
                             status: "\(model.shortName) ready",
                             detail: "Loaded in memory"
                         )
+                        coordinator.publishWatchAvailabilityIfChanged()
+                        coordinator.drainWatchImportQueueIfIdle()
                     }
                     return
                 }
@@ -4708,6 +4850,8 @@ final class DictationCoordinator {
                         "model_prewarm_completed",
                         parameters: ["engine": model.engineIdentifier, "reason": reason]
                     )
+                    coordinator.publishWatchAvailabilityIfChanged()
+                    coordinator.drainWatchImportQueueIfIdle()
                 }
             } catch is CancellationError {
                 await MainActor.run {
@@ -5078,9 +5222,10 @@ final class DictationCoordinator {
         saveKeyboardLiveTranscript(text: liveDictationTranscript, isFinal: false)
     }
 
-    private func startRecording(
+    func startRecording(
         for request: DictationRequest,
         source: String,
+        sessionID: UUID? = nil,
         startsAsNotepad: Bool = false,
         initialScratchpadText: String? = nil,
         requiresLiveActivity: Bool = false,
@@ -5138,6 +5283,8 @@ final class DictationCoordinator {
         guard !recordingStartupInProgress, !isRecording,
               !hasMeetingRecordingInProgress,
               !voiceNoteLifecycleState.isWorkActive,
+              activeWatchImportCaptureID == nil,
+              retranscribingSessionIDs.isEmpty,
               statusText != "Transcribing",
               !isRemovingTranscriptionModel
         else {
@@ -5168,7 +5315,13 @@ final class DictationCoordinator {
         activeRequest = request
         let usesPersistentKeyboardSession = (source == "keyboard" && MuesliPreferences.keyboardSessionModeEnabled)
             || (deliversToKeyboard && isKeyboardSessionArmed)
-        let micSessionID = usesPersistentKeyboardSession ? beginKeyboardMicSession() : nil
+            || (source == "watch-remote-iphone" && isKeyboardHotMicEngineReady)
+        let micSessionID = Self.resolvePersistentMicSessionID(
+            usesPersistentKeyboardSession: usesPersistentKeyboardSession,
+            deliversToKeyboard: deliversToKeyboard,
+            existingMicSessionID: keyboardMicSession.id,
+            beginNew: { beginKeyboardMicSession() }
+        )
         setUsesPersistentKeyboardSession(usesPersistentKeyboardSession, for: request.id)
         liveDictationTranscript = ""
         realtimeDictationCommittedText = ""
@@ -5178,6 +5331,7 @@ final class DictationCoordinator {
             ? VoiceNoteRecordingSchedule.checkpointIntervalSeconds
             : configuredLongVoiceNoteThreshold()
         var session = RecordingSession(
+            id: sessionID ?? UUID(),
             requestID: request.id,
             kind: kind,
             keepsAudioRecording: startsAsNotepad
@@ -5210,6 +5364,11 @@ final class DictationCoordinator {
                 defer {
                     recordCaptureLifecycle("startup.exited")
                     recordingStartupInProgress = false
+                    if !isRecording {
+                        publishKeyboardModelCatalog()
+                        publishWatchAvailabilityIfChanged(force: true)
+                        drainWatchImportQueueIfIdle()
+                    }
                 }
                 let startupTime = Date()
                 KeyboardDiagnosticsLog.record("recording.startRequested", [
@@ -5252,7 +5411,9 @@ final class DictationCoordinator {
                                 keyboardSessionKeeper.stop(deactivateSession: !hasMeetingRecordingInProgress)
                                 throw CancellationError()
                             }
-                            transitionKeyboardSession(.startSucceeded)
+                            if deliversToKeyboard || !isKeyboardSessionArmed {
+                                transitionKeyboardSession(.startSucceeded)
+                            }
                             let checkpointDirectory: URL?
                             if longModeThreshold != nil {
                                 checkpointDirectory = try await voiceNoteCheckpointStore.prepare(
@@ -5268,7 +5429,9 @@ final class DictationCoordinator {
                                 outputURL: audioURL,
                                 checkpointDirectory: checkpointDirectory
                             )
-                            transitionKeyboardSession(.recordingStarted(request.id))
+                            if deliversToKeyboard {
+                                transitionKeyboardSession(.recordingStarted(request.id))
+                            }
                         } else if selectedTranscriptionModel.supportsRealtimeStreaming || longModeThreshold != nil {
                             try await startCheckpointingDictationRecorder(
                                 audioURL: audioURL,
@@ -5401,7 +5564,9 @@ final class DictationCoordinator {
                     if usesPersistentKeyboardSession {
                         keyboardSessionKeeper.cancelSegment()
                     }
-                    transitionKeyboardSession(.requestFinished)
+                    if deliversToKeyboard {
+                        transitionKeyboardSession(.requestFinished)
+                    }
                     resumeKeyboardSessionKeeperIfNeeded()
                     AppTelemetry.failure(
                         "dictation_failed",
@@ -5525,6 +5690,10 @@ final class DictationCoordinator {
                     source: completedSession.source
                 )
                 try store.saveResult(result)
+                notifyWatchOfSessionTerminalState(
+                    session: (try? store.recordingSession(requestID: request.id)) ?? completedSession,
+                    text: text
+                )
                 scheduleICloudSyncAfterLocalChange(reason: "dictation_completed")
                 deliverKeyboardTranscript(text, requestID: request.id)
                 try store.clearPendingRequest(matching: request.id)
@@ -5532,6 +5701,8 @@ final class DictationCoordinator {
                 activeSession = nil
                 transitionKeyboardSession(.requestFinished)
                 statusText = "Ready"
+                publishWatchAvailabilityIfChanged()
+                drainWatchImportQueueIfIdle()
                 refreshHistory()
                 saveKeyboardRuntimeStatus(
                     isActive: canStartKeyboardRequestsInBackground,
@@ -5577,6 +5748,12 @@ final class DictationCoordinator {
                 try? store.clearPendingCommand(matching: request.id)
                 transitionKeyboardSession(.requestFinished)
                 statusText = error.localizedDescription
+                if activeRemoteWatchCaptureID == request.id || activeRemoteWatchCaptureID == session.id {
+                    activeRemoteWatchCaptureID = nil
+                    activeRemoteWatchKind = nil
+                }
+                publishWatchAvailabilityIfChanged(force: true)
+                drainWatchImportQueueIfIdle()
                 saveKeyboardRuntimeStatus(
                     isActive: canStartKeyboardRequestsInBackground,
                     activeRequestID: nil,
@@ -5603,7 +5780,7 @@ final class DictationCoordinator {
         voiceNoteLifecycleRunner?.transcriptionTask = task
     }
 
-    private func stopRecording(requestID: UUID) {
+    func stopRecording(requestID: UUID) {
         guard !rejectConflictingKeyboardCommand(requestID: requestID, action: .stop) else { return }
 
         // A Stop delivered after relaunch has no live recorder to stop. Resolve
@@ -5940,6 +6117,9 @@ final class DictationCoordinator {
                     source: completedSession?.source
                 )
                 try store.saveResult(result)
+                if let finalSession = (try? store.recordingSession(requestID: request.id)) ?? completedSession {
+                    notifyWatchOfSessionTerminalState(session: finalSession, text: text)
+                }
                 scheduleICloudSyncAfterLocalChange(reason: "dictation_completed")
                 if startedFromKeyboard {
                     deliverKeyboardTranscript(text, requestID: request.id)
@@ -5967,6 +6147,8 @@ final class DictationCoordinator {
                 transitionKeyboardSession(.requestFinished)
                 resumeKeyboardSessionKeeperIfNeeded()
                 statusText = "Ready"
+                publishWatchAvailabilityIfChanged()
+                drainWatchImportQueueIfIdle()
                 publishKeyboardSessionReadyIfAvailable()
                 if startedFromKeyboard {
                     keyboardMicActivity.showCompletion(sessionID: keyboardMicSession.id)
@@ -6011,6 +6193,7 @@ final class DictationCoordinator {
                         message: error.localizedDescription
                     )
                     failedVoiceNoteSession = session
+                    notifyWatchOfSessionTerminalState(session: session, text: "")
                     if session.isLongForm {
                         AppTelemetry.failure(
                             "long_voice_note_transcription_failed",
@@ -6034,14 +6217,18 @@ final class DictationCoordinator {
                 activeSession = nil
                 try? store.clearPendingRequest(matching: request.id)
                 try? store.clearPendingCommand(matching: request.id)
-                saveKeyboardRuntimeStatus(
-                    isActive: isKeyboardHandoffActive || usesPersistentKeyboardSession || canStartKeyboardRequestsInBackground,
-                    activeRequestID: nil,
-                    phase: .failed,
-                    message: error.localizedDescription,
-                    supportsBackgroundStart: canStartKeyboardRequestsInBackground
-                )
-                transitionKeyboardSession(.requestFinished)
+                if startedFromKeyboard || failedVoiceNoteSession?.isWatchRemoteIPhone != true {
+                    saveKeyboardRuntimeStatus(
+                        isActive: isKeyboardHandoffActive || usesPersistentKeyboardSession || canStartKeyboardRequestsInBackground,
+                        activeRequestID: nil,
+                        phase: .failed,
+                        message: error.localizedDescription,
+                        supportsBackgroundStart: canStartKeyboardRequestsInBackground
+                    )
+                }
+                if startedFromKeyboard {
+                    transitionKeyboardSession(.requestFinished)
+                }
                 resumeKeyboardSessionKeeperIfNeeded()
                 publishKeyboardSessionReadyIfAvailable()
                 clearPersistentKeyboardSessionRoute(for: request.id)
@@ -6061,6 +6248,12 @@ final class DictationCoordinator {
                 realtimeDictationCommittedText = ""
                 clearKeyboardLiveTranscript()
                 statusText = error.localizedDescription
+                if activeRemoteWatchCaptureID == request.id || activeRemoteWatchCaptureID == failedVoiceNoteSession?.id {
+                    activeRemoteWatchCaptureID = nil
+                    activeRemoteWatchKind = nil
+                }
+                publishWatchAvailabilityIfChanged(force: true)
+                drainWatchImportQueueIfIdle()
                 refreshHistory()
                 AppTelemetry.failure(
                     "dictation_failed",
@@ -6091,13 +6284,20 @@ final class DictationCoordinator {
     }
 
     @discardableResult
-    func startMeetingRecording(title: String = "Untitled Meeting", requiresLiveActivity: Bool = false) -> UUID? {
+    func startMeetingRecording(
+        title: String = "Untitled Meeting",
+        requiresLiveActivity: Bool = false,
+        source: String? = nil,
+        sessionID: UUID? = nil
+    ) -> UUID? {
         guard isTranscriptionModelReady else { return nil }
         guard !recordingStartupInProgress, !isRecording,
               !hasMeetingRecordingInProgress,
               !isMeetingTranscribing,
               !voiceNoteLifecycleState.isWorkActive,
               activeRequest == nil,
+              activeWatchImportCaptureID == nil,
+              retranscribingSessionIDs.isEmpty,
               statusText != "Transcribing",
               !isRemovingTranscriptionModel
         else { return nil }
@@ -6109,8 +6309,12 @@ final class DictationCoordinator {
         activeMeetingTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Untitled Meeting"
             : title.trimmingCharacters(in: .whitespacesAndNewlines)
-        var session = RecordingSession(kind: .meeting, title: activeMeetingTitle)
-        if requiresLiveActivity { session.source = "action_button" }
+        var session = RecordingSession(id: sessionID ?? UUID(), kind: .meeting, title: activeMeetingTitle)
+        if let source {
+            session.source = source
+        } else if requiresLiveActivity {
+            session.source = "action_button"
+        }
         let operationID = UUID()
         session.keepsAudioRecording = MuesliPreferences.keepMeetingAudioRecordingsEnabled
         session.meetingOperationID = operationID
@@ -6755,6 +6959,7 @@ final class DictationCoordinator {
                     return
                 }
                 cacheTranscript(finalTranscript.transcript)
+                notifyWatchOfSessionTerminalState(session: session, text: text)
                 scheduleICloudSyncAfterLocalChange(reason: "meeting_completed")
                 cleanupMeetingChunks()
                 meetingStatusText = "Ready"
@@ -6800,6 +7005,9 @@ final class DictationCoordinator {
                         persisted.meetingOperationID = nil
                     }
                 )
+                if let failedSession = try? store.recordingSession(id: session.id) {
+                    notifyWatchOfSessionTerminalState(session: failedSession, text: "")
+                }
                 cleanupMeetingChunks()
                 meetingStatusText = error.localizedDescription
                 await liveActivityController.end(
@@ -6904,7 +7112,13 @@ final class DictationCoordinator {
         isImportingAudio = true
         audioImportError = nil
         audioImportTask = Task {
-            defer { isImportingAudio = false; audioImportTask = nil }
+            defer {
+                isImportingAudio = false
+                audioImportTask = nil
+                publishKeyboardModelCatalog()
+                publishWatchAvailabilityIfChanged()
+                drainWatchImportQueueIfIdle()
+            }
             var stage = "Read saved import"
             do {
                 try validateAudioImportHandoff()
@@ -6964,7 +7178,9 @@ final class DictationCoordinator {
 
     private func startMeetingTranscription(_ queuedSession: RecordingSession, useStreamingChunks: Bool) {
         guard isTranscriptionModelReady, !voiceNoteLifecycleState.isWorkActive,
-              activeRequest == nil, statusText != "Transcribing", !recordingStartupInProgress else { return }
+              activeRequest == nil, !activeWatchImportUsesEngine,
+              retranscribingSessionIDs.isEmpty,
+              statusText != "Transcribing", !recordingStartupInProgress else { return }
         guard !isRecording,
               !hasMeetingRecordingInProgress,
               !isMeetingTranscribing,
@@ -7094,6 +7310,7 @@ final class DictationCoordinator {
                     expectedOperationID: operationID
                 ) else { return }
                 cacheTranscript(finalTranscript.transcript)
+                notifyWatchOfSessionTerminalState(session: completedSession, text: text)
                 scheduleICloudSyncAfterLocalChange(reason: "meeting_completed")
                 meetingStatusText = "Ready"
                 await liveActivityController.end(
@@ -7130,6 +7347,9 @@ final class DictationCoordinator {
                         persisted.meetingOperationID = nil
                     }
                 )
+                if let failedSession = try? store.recordingSession(id: session.id) {
+                    notifyWatchOfSessionTerminalState(session: failedSession, text: "")
+                }
                 meetingStatusText = error.localizedDescription
                 await liveActivityController.end(
                     phase: "Failed",
@@ -7489,7 +7709,7 @@ final class DictationCoordinator {
         }
     }
 
-    private func cleanupNonRetainedAudio(for session: inout RecordingSession) {
+    func cleanupNonRetainedAudio(for session: inout RecordingSession) {
         guard !session.protectedAudioUntilTranscriptCompletes,
               !session.keepsAudioRecording,
               let audioFileName = session.audioFileName
@@ -7521,7 +7741,7 @@ final class DictationCoordinator {
         session.keepsAudioRecording = false
     }
 
-    private func exportRetainedAudioIfNeeded(for session: RecordingSession) {
+    func exportRetainedAudioIfNeeded(for session: RecordingSession) {
         guard session.keepsAudioRecording,
               let audioFileName = session.audioFileName
         else { return }
@@ -8134,7 +8354,7 @@ final class DictationCoordinator {
         }
     }
 
-    private func beginTranscriptionBackgroundTask() -> UIBackgroundTaskIdentifier {
+    func beginTranscriptionBackgroundTask() -> UIBackgroundTaskIdentifier {
         endTranscriptionBackgroundTask()
         transcriptionBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "MuesliTranscription") { [weak self] in
             Task { @MainActor in
@@ -8144,8 +8364,30 @@ final class DictationCoordinator {
         return transcriptionBackgroundTask
     }
 
+    func beginWatchModelPrepareBackgroundTask() -> UIBackgroundTaskIdentifier {
+        endWatchModelPrepareBackgroundTask()
+        watchModelPrepareBackgroundTask = UIApplication.shared.beginBackgroundTask(
+            withName: "MuesliWatchModelPrepare"
+        ) { [weak self] in
+            Task { @MainActor in
+                self?.endWatchModelPrepareBackgroundTask()
+            }
+        }
+        return watchModelPrepareBackgroundTask
+    }
+
+    func endWatchModelPrepareBackgroundTask(matching taskID: UIBackgroundTaskIdentifier? = nil) {
+        guard taskID == nil || taskID == watchModelPrepareBackgroundTask,
+              watchModelPrepareBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(watchModelPrepareBackgroundTask)
+        watchModelPrepareBackgroundTask = .invalid
+    }
+
     private func handleTranscriptionBackgroundTaskExpiration() {
         defer { endTranscriptionBackgroundTask() }
+        if let activeWatchImportTask {
+            activeWatchImportTask.cancel()
+        }
         guard case .transcribing(let sessionID) = meetingLifecycleState.phase,
               let operationID = meetingLifecycleRunner?.id
         else { return }
@@ -8175,14 +8417,14 @@ final class DictationCoordinator {
         ])
     }
 
-    private func endTranscriptionBackgroundTask(matching taskID: UIBackgroundTaskIdentifier? = nil) {
+    func endTranscriptionBackgroundTask(matching taskID: UIBackgroundTaskIdentifier? = nil) {
         guard taskID == nil || taskID == transcriptionBackgroundTask,
               transcriptionBackgroundTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(transcriptionBackgroundTask)
         transcriptionBackgroundTask = .invalid
     }
 
-    private func cancelRecording(requestID: UUID) {
+    func cancelRecording(requestID: UUID) {
         guard activeRequest?.id == requestID else {
             if let pendingRequest = try? store.pendingRequest(), pendingRequest.id == requestID {
                 try? store.clearPendingRequest(matching: requestID)

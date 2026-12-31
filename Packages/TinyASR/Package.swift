@@ -8,6 +8,7 @@ let package = Package(
     name: "TinyASR",
     platforms: [
         .iOS("17.0"),
+        .watchOS("10.0"),
         .macOS("14.0"),
     ],
     products: [

@@ -158,13 +158,14 @@ final class SettingsModelCatalogTests: XCTestCase {
                 "Meetings",
                 "Vocabulary",
                 "Models",
-                "AI Summaries",
                 "Sync & Privacy",
                 "Appearance",
                 "About",
             ]
         )
+        XCTAssertFalse(SettingsSection.allCases.map(\.title).contains("AI Summaries"))
         XCTAssertFalse(SettingsSection.allCases.map(\.title).contains("Status"))
+        XCTAssertTrue(SettingsSection.meetings.detail.localizedCaseInsensitiveContains("AI summaries"))
     }
 
     func testAboutListsEveryDirectThirdPartyRuntimeDependency() {

@@ -276,8 +276,6 @@ struct SettingsView: View {
             modelSettings
         case .syncPrivacy:
             syncPrivacySettings
-        case .aiSummaries:
-            aiSummarySettings
         }
     }
 
@@ -385,25 +383,29 @@ struct SettingsView: View {
     }
 
     private var meetingSettings: some View {
-        MuesliSurface {
-            VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
-                SettingsToggleRow(
-                    icon: "waveform.path.ecg.rectangle",
-                    title: "Save Meeting Audio",
-                    detail: "Keep the original meeting recording after delayed transcription finishes. Queued recordings are always kept until transcription completes.",
-                    isOn: $keepMeetingAudioRecordings
-                )
-                Divider().overlay(MuesliTheme.surfaceBorder)
-                SettingsToggleRow(
-                    icon: "person.2.wave.2",
-                    title: "Meeting Live Activities",
-                    detail: "Show active meeting recordings while Muesli is recording in the background.",
-                    isOn: $liveActivitiesForMeetings
-                )
-                Divider().overlay(MuesliTheme.surfaceBorder)
-                SettingsMeetingTemplatePicker(selection: $meetingTemplate)
+        VStack(alignment: .leading, spacing: MuesliTheme.spacing16) {
+            MuesliSurface {
+                VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
+                    SettingsToggleRow(
+                        icon: "waveform.path.ecg.rectangle",
+                        title: "Save Meeting Audio",
+                        detail: "Keep the original meeting recording after delayed transcription finishes. Queued recordings are always kept until transcription completes.",
+                        isOn: $keepMeetingAudioRecordings
+                    )
+                    Divider().overlay(MuesliTheme.surfaceBorder)
+                    SettingsToggleRow(
+                        icon: "person.2.wave.2",
+                        title: "Meeting Live Activities",
+                        detail: "Show active meeting recordings while Muesli is recording in the background.",
+                        isOn: $liveActivitiesForMeetings
+                    )
+                    Divider().overlay(MuesliTheme.surfaceBorder)
+                    SettingsMeetingTemplatePicker(selection: $meetingTemplate)
+                }
+                .padding(MuesliTheme.spacing16)
             }
-            .padding(MuesliTheme.spacing16)
+
+            aiSummarySettings
         }
     }
 
@@ -745,6 +747,7 @@ struct SettingsView: View {
                             coordinator.selectTranscriptionModel(model)
                         }
                     }
+                    .disabled(!coordinator.canSwitchTranscriptionModel)
                     .accessibilityIdentifier("model.select.\(model.rawValue)")
                 }
                 if canDelete {
@@ -1043,7 +1046,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case meetings
     case dictionary
     case models
-    case aiSummaries
     case syncPrivacy
     case appearance
     case about
@@ -1062,8 +1064,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
             "Vocabulary"
         case .models:
             "Models"
-        case .aiSummaries:
-            "AI Summaries"
         case .syncPrivacy:
             "Sync & Privacy"
         case .appearance:
@@ -1080,13 +1080,11 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .voiceNotes:
             "Voice notes recorded in Muesli."
         case .meetings:
-            "Recording, audio retention, live activities, and note templates."
+            "Recording, audio retention, live activities, templates, and AI summaries."
         case .dictionary:
             "Filler word removal, custom phrases, names, and acronyms."
         case .models:
             "Transcription and cleanup models."
-        case .aiSummaries:
-            "Meeting summary providers, auth, and model selection."
         case .syncPrivacy:
             "Private iCloud sync between this \(DeviceKind.name) and your Mac."
         case .appearance:
@@ -1108,8 +1106,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
             "character.book.closed"
         case .models:
             "cpu"
-        case .aiSummaries:
-            "sparkles"
         case .syncPrivacy:
             "icloud"
         case .appearance:

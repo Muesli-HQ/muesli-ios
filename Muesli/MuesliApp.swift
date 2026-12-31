@@ -103,6 +103,7 @@ struct MuesliApp: App {
                         coordinator.prewarmCleanupIfRecordingVoiceNote()
                         coordinator.syncICloudTextIfEnabled(reason: "foreground")
                         coordinator.recoverLongVoiceNotesIfNeeded()
+                        coordinator.refreshWatchConnectivityState()
                         KeyboardSpeechModelSync.sync()
                         if coordinator.hasCompletedOnboarding {
                             InKeyboardDictationPermissionPrompt.requestIfNeeded { coordinator.isAudioCaptureActive }

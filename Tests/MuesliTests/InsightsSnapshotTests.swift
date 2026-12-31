@@ -74,10 +74,18 @@ final class InsightsSnapshotTests: XCTestCase {
     func testInvalidDurationsAndOriginBreakdown() {
         let invalid = Muesli.RecordingSession(kind: .quickDictation, createdAt: now, startedAt: now,
                                        endedAt: now.addingTimeInterval(-1), phase: .completed)
-        let data = InsightsSnapshot(history: [result(at: now, session: invalid), result(at: now, source: "mac")],
-                                    sessions: [invalid], range: .allTime, now: now, calendar: calendar)
+        let data = InsightsSnapshot(
+            history: [
+                result(at: now, session: invalid),
+                result(at: now, text: "three watch words", source: "watch"),
+                result(at: now, text: "remote mic", source: "watch-remote-iphone"),
+                result(at: now, source: "mac")
+            ],
+            sessions: [invalid], range: .allTime, now: now, calendar: calendar
+        )
         XCTAssertNil(data.averageWPM)
         XCTAssertEqual(data.iphoneWords, 2)
+        XCTAssertEqual(data.watchWords, 5)
         XCTAssertEqual(data.macWords, 2)
     }
 

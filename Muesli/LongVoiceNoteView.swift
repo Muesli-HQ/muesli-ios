@@ -538,6 +538,7 @@ struct LongVoiceNoteView: View {
     @State private var scratchpadSaveTask: Task<Void, Never>?
     @State private var isDiscardConfirmationPresented = false
     @State private var isDeleteAudioConfirmationPresented = false
+    @State private var isRetranscribeConfirmationPresented = false
 
     private var session: RecordingSession? {
         coordinator.presentedLongVoiceNoteSession?.id == sessionID
@@ -621,6 +622,18 @@ struct LongVoiceNoteView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The transcript and scratchpad will remain, but this audio cannot be recovered.")
+        }
+        .confirmationDialog(
+            "Re-transcribe with \(coordinator.selectedTranscriptionModel.shortName)?",
+            isPresented: $isRetranscribeConfirmationPresented,
+            titleVisibility: .visible
+        ) {
+            Button("Re-transcribe") {
+                coordinator.retranscribeVoiceNote(sessionID: sessionID)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Replaces the current transcript from the saved recording. Your scratchpad and saved audio stay in place.")
         }
     }
 
@@ -801,11 +814,46 @@ struct LongVoiceNoteView: View {
     @ViewBuilder
     private var recoveryAudio: some View {
         if let session, let audioURL = coordinator.audioFileURL(for: session) {
+            let isRetranscribing = coordinator.isRetranscribing(sessionID: session.id)
             VStack(alignment: .leading, spacing: MuesliTheme.spacing12) {
                 Text("Saved Audio")
                     .font(MuesliTheme.headline())
                     .foregroundStyle(MuesliTheme.textPrimary)
                 SavedAudioPlayerView(audioURL: audioURL, isRecording: coordinator.isAudioCaptureActive)
+
+                if isRetranscribing {
+                    HStack(spacing: MuesliTheme.spacing8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(MuesliTheme.accent)
+                        Text("Re-transcribing with \(coordinator.selectedTranscriptionModel.shortName)…")
+                            .font(MuesliTheme.captionMedium())
+                            .foregroundStyle(MuesliTheme.textSecondary)
+                    }
+                }
+
+                if let error = coordinator.reprocessErrorBySessionID[session.id] {
+                    Text(error)
+                        .font(MuesliTheme.caption())
+                        .foregroundStyle(MuesliTheme.destructive)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if session.phase == .completed, coordinator.hasRetainedAudioForRetranscription(session) {
+                    Button {
+                        isRetranscribeConfirmationPresented = true
+                    } label: {
+                        Label("Re-transcribe", systemImage: "waveform")
+                            .font(MuesliTheme.headline())
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .foregroundStyle(MuesliTheme.accent)
+                            .muesliGlassButton(cornerRadius: MuesliTheme.cornerMedium, tint: MuesliTheme.accent)
+                    }
+                    .buttonStyle(MuesliPressableButtonStyle())
+                    .disabled(!coordinator.canRetranscribeVoiceNote(session) || isRetranscribing)
+                    .accessibilityIdentifier("longVoiceNote.retranscribeButton")
+                }
             }
             .padding(MuesliTheme.spacing16)
             .background(MuesliTheme.surfacePrimary)

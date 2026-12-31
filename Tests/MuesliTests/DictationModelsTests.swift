@@ -74,6 +74,35 @@ final class DictationModelsTests: XCTestCase {
         XCTAssertEqual(session.syncOrigin, .fromMac)
     }
 
+    func testSyncOriginClassifiesWatchSourcesAsThisAppleWatch() {
+        for source in ["watch", "WATCH", " watch-remote-iphone ", "watch-remote-iphone"] {
+            XCTAssertEqual(SyncOrigin.classify(source: source), .thisAppleWatch)
+            XCTAssertEqual(SyncOrigin.classify(source: source, importedFromCloud: true), .thisAppleWatch)
+            let result = DictationResult(requestID: UUID(), text: "Watch note", engineIdentifier: "local", source: source)
+            XCTAssertEqual(result.syncOrigin, .thisAppleWatch)
+            let session = RecordingSession(kind: .meeting, source: source)
+            XCTAssertEqual(session.syncOrigin, .thisAppleWatch)
+        }
+
+        let watchMicSession = RecordingSession(kind: .meeting, source: "watch")
+        let remoteMicSession = RecordingSession(kind: .meeting, source: "watch-remote-iphone")
+        XCTAssertFalse(watchMicSession.isWatchRemoteIPhone)
+        XCTAssertTrue(remoteMicSession.isWatchRemoteIPhone)
+
+        let remoteResult = DictationResult(requestID: UUID(), text: "Remote", engineIdentifier: "local", source: "watch-remote-iphone")
+        XCTAssertTrue(remoteResult.isWatchRemoteIPhone)
+
+        let longText = String(repeating: "a", count: 750)
+        XCTAssertEqual(
+            PersistedWatchHistorySummary.boundedPreview(longText, kind: .quickDictation).count,
+            PersistedWatchHistorySummary.transcriptPreviewLimit
+        )
+        XCTAssertEqual(
+            PersistedWatchHistorySummary.boundedPreview(longText, kind: .meeting),
+            ""
+        )
+    }
+
     func testFillerWordFilterRemovesCommonDisfluencies() {
         let filtered = FillerWordFilter.apply("um you know, muesli is kind of working")
 

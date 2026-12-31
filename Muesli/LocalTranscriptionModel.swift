@@ -212,6 +212,33 @@ enum LocalTranscriptionModel: String, CaseIterable, Identifiable, Codable, Senda
         }
     }
 
+    /// Whether this model can safely load and transcribe Watch imports while
+    /// the iPhone app is backgrounded without requiring foreground Metal/MLX GPU
+    /// access or risking timeout/Jetsam under iOS background execution limits.
+    var supportsBackgroundWatchTranscription: Bool {
+        switch self {
+        case .fluidSpeechPro, .cohereTranscribe2, .cohereTranscribe2Nano:
+            false
+        case .tinyASR,
+             .appleSpeech,
+             .parakeetUnified,
+             .parakeetTdtCtc110m,
+             .parakeetRealtimeEou120m,
+             .parakeetV3,
+             .parakeetRedux,
+             .phonon25,
+             .nemotron35,
+             .nemotronUnified,
+             .barkClean,
+             .canary1bV2,
+             .whisperTinyEnglish,
+             .whisperSmallEnglish,
+             .whisperMediumEnglish,
+             .whisperLargeTurbo:
+            true
+        }
+    }
+
     var estimatedSizeLabel: String {
         switch self {
         case .parakeetRedux: "~220 MB"

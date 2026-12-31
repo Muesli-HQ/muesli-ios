@@ -1,0 +1,3 @@
+[submodule "Vendor/muesli-watchos"]
+	path = Vendor/muesli-watchos
+	url = https://github.com/Muesli-HQ/muesli-watchos.git
